@@ -15,7 +15,22 @@ export async function openPortableReplay(store, sessionId, provider, model) {
       (m.role === 'assistant' && (m.source.provider !== provider || m.source.model !== model)))) {
     throw Object.assign(new Error('Saved execution memory does not belong to this session and provider/model. It was not sent or changed.'), { code: 'ORCH_REPLAY_IDENTITY_CHANGED' })
   }
+  if (bank.tokenAnchor != null) {
+    const a = bank.tokenAnchor
+    if (typeof a !== 'object' || !Number.isSafeInteger(a.messageCount) || a.messageCount < 0 ||
+      a.messageCount > bank.messages.length || !positive(a.tokens)) {
+      delete bank.tokenAnchor
+    }
+  }
   return { bank, save: () => store.saveExecution(structuredClone(bank)) }
+}
+
+/** Codex / OpenAI GPT & o-series routes report reliable disjoint token usage and CONTEXT_WINDOW_EXCEEDED. */
+export function isCodexOrGptRoute(provider, model) {
+  const p = String(provider ?? '').trim().toLowerCase()
+  const m = String(model ?? '').trim().toLowerCase()
+  if (p === 'openai-codex') return true
+  return /^(?:openai\/)?(?:gpt-|codex(?:$|-)|o[134](?:$|-))/.test(m)
 }
 
 export async function portableTransport(llm, provider, model, signal, reasoningEffort, outputCap) {
@@ -51,22 +66,47 @@ function projection(message) {
     content: message.content.filter(b => b.type === 'text' || b.type === 'tool-call') }
 }
 
-export function portableCut(messages, transport, tools, forced) {
+export function portableCut(messages, transport, tools, forced, tokenAnchor = null) {
   const context = transport.context
   const reserve = positive(transport.reserveOutput)
     ? transport.reserveOutput
     : (context ? Math.min(positive(transport.maxTokens) ? transport.maxTokens : 16_384, Math.max(1, Math.floor(context / 4))) : 16_384)
-  const threshold = context ? Math.max(1024, Math.floor((context - reserve) * 2 - size(tools))) : 256_000
-  if (!forced && size(messages) < threshold) return 0
+  const validAnchor = Boolean(
+    context
+    && tokenAnchor
+    && Number.isSafeInteger(tokenAnchor.messageCount)
+    && tokenAnchor.messageCount >= 0
+    && tokenAnchor.messageCount <= messages.length
+    && positive(tokenAnchor.tokens),
+  )
+  if (!forced) {
+    if (validAnchor) {
+      const addedBytes = tokenAnchor.messageCount < messages.length
+        ? size(messages.slice(tokenAnchor.messageCount).map(projection))
+        : 0
+      const projectedTokens = tokenAnchor.tokens + Math.ceil(addedBytes / 3)
+      const tokenThreshold = Math.max(1024, Math.min(Math.floor(context * 0.8), context - reserve))
+      if (projectedTokens < tokenThreshold) return 0
+    } else {
+      const threshold = context ? Math.max(1024, Math.floor((context - reserve) * 2 - size(tools))) : 256_000
+      if (size(messages) < threshold) return 0
+    }
+  }
   const end = compactPrefix(messages, 1, true)
-  if (end === 1 && messages[0]?.content?.[0]?.text?.startsWith(CARRIER)) return 0
-  const cap = context ? Math.max(1024, Math.floor((context - reserve) * 1.5)) : 192_000
+  const hasCarrier = Boolean(messages[0]?.content?.[0]?.text?.startsWith(CARRIER))
+  if (end === 1 && hasCarrier) return 0
+  const baseCap = context ? Math.max(1024, Math.floor((context - reserve) * 1.5)) : 192_000
+  const projectedSizes = messages.map(m => size(projection(m)))
+  const projectedTotal = projectedSizes.reduce((sum, n) => sum + n, 0)
+  const cap = (validAnchor || forced) ? Math.max(baseCap, Math.floor(projectedTotal * 0.8)) : baseCap
+  const minUsefulCut = (validAnchor || forced) ? (hasCarrier ? 1 : 0) : 0
   let used = 0, cut = 0
   for (let i = 0; i < end; i++) {
-    used += size(projection(messages[i]))
-    if (used > cap) break
+    used += projectedSizes[i]
+    if (used > cap && cut > minUsefulCut) break
     if (messages[i + 1]?.role !== 'tool') cut = i + 1
   }
+  if (cut === 1 && hasCarrier) return 0
   return cut
 }
 
