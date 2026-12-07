@@ -4,7 +4,7 @@ import { BlockAssembler, createSystemMessage, createToolResultMessage, createUse
 import { operatorBox, serviceOf } from './orch-exec-tools.js'
 import { ARCHIVE_CAP, PREVIEW_CAP, clipText as clip, formatHandoffAnswer, readable, operatorInput, operatorLabel, operatorEvidence } from './orch-exec-evidence.js'
 import { admitDelegation, reportedUsage, textBlocks, userText, visibleText } from './orch-exec-replay.js'
-import { compactPortable, openPortableReplay, portableCut, portableTransport } from './orch-generic-executor.js'
+import { compactPortable, isCodexOrGptRoute, openPortableReplay, portableCut, portableTransport } from './orch-generic-executor.js'
 import { diag } from './log.js'
 
 const active = new Set()
@@ -26,7 +26,52 @@ class Handoff extends Error {
 }
 
 const MODEL_RETRY_DELAYS_MS = [3000, 6000, 12000]
-const MAX_CONSECUTIVE_OPERATOR_FAILURES = 4
+const MAX_IDENTICAL_OPERATOR_FAILURES = 3
+const MAX_PARALLEL_READ_BATCH = 8
+const PARALLEL_SAFE_READ = new Set(['read', 'read_image', 'glob', 'grep', 'orch_memory'])
+
+function canonicalJson(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  const keys = Object.keys(value).sort()
+  return `{${keys.map(k => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`
+}
+
+function operatorCallSignature(call) {
+  try {
+    const parsed = JSON.parse(call.arguments)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return `${call.name}\n${canonicalJson(parsed)}`
+    }
+  } catch {}
+  return `${call.name}\n${String(call.arguments ?? '').trim()}`
+}
+
+function groupToolCallBatches(calls, admittedNames, remainingBudget) {
+  const capped = calls.slice(0, Math.max(0, remainingBudget))
+  const batches = []
+  let i = 0
+  while (i < capped.length) {
+    const call = capped[i]
+    if (PARALLEL_SAFE_READ.has(call.name) && admittedNames.has(call.name)) {
+      const batch = []
+      while (
+        i < capped.length
+        && batch.length < MAX_PARALLEL_READ_BATCH
+        && PARALLEL_SAFE_READ.has(capped[i].name)
+        && admittedNames.has(capped[i].name)
+      ) {
+        batch.push({ index: i, call: capped[i] })
+        i++
+      }
+      batches.push(batch)
+    } else {
+      batches.push([{ index: i, call }])
+      i++
+    }
+  }
+  return batches
+}
 const TRANSIENT_CODES = new Set([
   'TRANSPORT', 'NETWORK', 'TIMEOUT', 'ECONNRESET', 'ETIMEDOUT',
   'OVERLOADED', 'RATE_LIMIT', 'SERVICE_UNAVAILABLE', 'SERVER',
@@ -86,7 +131,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
   const duration = count(limits.timeoutMs, 900_000, 1, 900_000)
   access = mode === 'consult' || mode === 'propose' ? 'read-only' : access
   const runId = randomUUID(), meta = { role: 'executor', runId, mode, provider, model }
-  let iterations = 0, toolCalls = 0, consecutiveFailures = 0
+  let iterations = 0, toolCalls = 0, identicalFailures = 0, lastFailedSignature = null
   const refs = [], reports = []
   const archive = async details => {
     const receipt = await store.record({ ...meta, type: 'evidence', ...details })
@@ -141,6 +186,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
     await save()
     const operators = operatorBox({ agent, toolContext, allowedTools, access, signal })
     const request = { provider, model, sessionId: `orchestrator:executor:${sessionId}`, signal }
+    const useTokenCompaction = isCodexOrGptRoute(provider, model)
     let forceCompact = false, overflowRecoveryUsed = false
     const startedAt = Date.now(), checkpointMs = count(limits.checkpointMs, 0, 0, 900_000)
     const wrapUp = async (limitReason = 'iterations') => {
@@ -171,7 +217,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
       boundary()
       const tools = toolCalls < maxToolCalls ? operators.schemas() : []
       const forced = forceCompact
-      const cut = portableCut(bank.messages, transport, tools, forced)
+      const cut = portableCut(bank.messages, transport, tools, forced, useTokenCompaction ? bank.tokenAnchor : null)
       if (forced && !cut) throw new Handoff('limited', 'The request exceeds the model context and no complete older history can be compacted.')
       forceCompact = false
       if (cut) {
@@ -181,6 +227,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
         if (!compacted.carrier && forced) throw new Handoff('limited', 'The context is full and summarizing the older history did not succeed. The original history is intact.')
         if (compacted.carrier) {
           bank.messages.splice(0, cut, compacted.carrier)
+          delete bank.tokenAnchor
           await save()
           await emit({ type: 'compacted', text: `Summarized ${cut} earlier execution messages.`, replacedMessages: cut })
           boundary()
@@ -216,7 +263,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
           await emit({ type: 'usage', operation: 'model', requestId, outcome: signal.aborted ? 'aborted' : outcome, usage: reportedUsage(assembler.usage) })
         }
         boundary()
-        if (!thrownError && !invalid && terminal?.kind === 'error' && terminal.failure?.code === 'CONTEXT_WINDOW_EXCEEDED') break
+        if (!invalid && failure?.code === 'CONTEXT_WINDOW_EXCEEDED') break
         if (outcome !== 'error') break
         const canRetry = !invalid && (thrownError ? transient(thrownError) : (!terminal || transient(terminal.failure)))
         diag(`orch-exec model request failed (run=${runId} iter=${iterations} attempt=${attempt + 1}/${MODEL_RETRY_DELAYS_MS.length + 1} route=${provider}/${model} code=${failure?.code ?? 'none'} retryable=${canRetry}): ${readable(failure?.message ?? (invalid ? 'invalid post-finish chunk' : 'no terminal chunk'), 280)}`)
@@ -229,8 +276,12 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
         if (thrownError && !transient(thrownError)) throw thrownError
         break
       }
-      if (!invalid && terminal?.kind === 'error' && terminal.failure?.code === 'CONTEXT_WINDOW_EXCEEDED') {
-        if (!overflowRecoveryUsed && !cut && iterations < maxIterations) { overflowRecoveryUsed = forceCompact = true; continue }
+      if (!invalid && failure?.code === 'CONTEXT_WINDOW_EXCEEDED') {
+        if (!overflowRecoveryUsed && !cut) {
+          overflowRecoveryUsed = forceCompact = true
+          iterations--
+          continue
+        }
         throw new Handoff('limited', 'The execution model’s context is full. Completed work and readable evidence are retained.')
       }
       if (outcome === 'error') {
@@ -238,6 +289,11 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
         throw new Handoff('error', `The execution model did not complete the model request${providerCode(failure)}${providerDetail(failure)}. No partial operator call was executed.${retryable ? ' The planner may retry with the same execution memory.' : ''}`, retryable)
       }
       if (outcome === 'aborted') throw new Handoff('aborted', 'The provider cancelled the execution request; no partial operator call ran.')
+      overflowRecoveryUsed = false
+      const stepUsage = reportedUsage(assembler.usage)
+      const stepTokens = stepUsage
+        ? stepUsage.inputTokens + (stepUsage.cacheReadTokens ?? 0) + (stepUsage.cacheWriteTokens ?? 0) + stepUsage.outputTokens
+        : 0
       const reply = assembler.message({ provider, model, ...(assembler.replayState === undefined ? {} : { replayState: assembler.replayState }) })
       const thoughts = reply.content.filter(b => b.type === 'reasoning').map(b => b.text).join('\n').trim()
       if (thoughts) await emit({ type: 'thought', text: readable(thoughts, 600) })
@@ -253,6 +309,9 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
           : 'The model returned no readable answer.')
       }
       bank.messages.push(reply)
+      if (useTokenCompaction && stepTokens > 0) {
+        bank.tokenAnchor = { messageCount: bank.messages.length, tokens: stepTokens }
+      }
       const firstResult = bank.messages.length
       for (const call of calls) bank.messages.push(resultMessage(call.id, neverStarted))
       await save()
@@ -266,48 +325,89 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
         await emit({ type: 'message', text: msg.text, ...(msg.answerRef ? { ref: msg.answerRef } : {}) })
       }
       const deferred = []
-      for (const [i, call] of calls.entries()) {
+      const admittedNames = new Set(tools.map(t => t.name))
+      const batches = groupToolCallBatches(calls, admittedNames, maxToolCalls - toolCalls)
+      for (const batch of batches) {
         boundary()
         if (toolCalls >= maxToolCalls) break
-        if (!tools.some(t => t.name === call.name)) throw new Handoff('limited', 'The model requested an operator outside this delegation. It was not dispatched.')
-        const callId = randomUUID(), label = operatorLabel(call)
-        await emit({ type: 'action', phase: 'started', callId, tool: call.name, label, input: operatorInput(call), text: `Requested ${label}.` })
-        boundary()
-        bank.messages[firstResult + i] = resultMessage(call.id, uncertain)
-        await save()
-        boundary()
-        toolCalls++
-        let answer
-        try { answer = await operators.execute({ ...call, id: callId }) }
-        catch { throw new Handoff('error', `DSH did not confirm the outcome of ${label}; inspect it before retrying.`) }
-        const report = answer.report
-        const body = visibleText(answer.content) || '[No text result.]'
-        const readableBody = report ? [report.summary, report.question].filter(Boolean).join('\n\n') : body
-        bank.messages[firstResult + i] = resultMessage(call.id, clip(body, 48_000), answer.isError)
-        for (const m of answer.additionalContexts ?? []) if (m.role === 'user' && Array.isArray(m.content)) deferred.push(createUserMessage({
-          content: textBlocks(clip(visibleText(m.content), 16_000)), source: { kind: 'tool', callId: call.id },
+        if (!admittedNames.has(batch[0].call.name)) {
+          throw new Handoff('limited', 'The model requested an operator outside this delegation. It was not dispatched.')
+        }
+        const entries = batch.map(({ index, call }) => ({
+          index, call, callId: randomUUID(), label: operatorLabel(call),
         }))
-        await save()
-        const phase = answer.isError ? 'failed' : 'succeeded'
-        const ref = await archive({ source: 'operator', callId, tool: call.name, phase, text: operatorEvidence(call, readableBody) })
-        if (report) {
-          reports.push({ summary: readable(report.summary, 1000), ...(report.question ? { question: readable(report.question, 300) } : {}), ...(ref ? { ref } : {}) })
-          if (reports.length > 4) reports.shift()
+        for (const entry of entries) {
+          await emit({
+            type: 'action', phase: 'started', callId: entry.callId, tool: entry.call.name,
+            label: entry.label, input: operatorInput(entry.call), text: `Requested ${entry.label}.`,
+          })
+          bank.messages[firstResult + entry.index] = resultMessage(entry.call.id, uncertain)
         }
-        await emit({ type: 'action', phase, callId, tool: call.name, label, output: readable(readableBody, 1500), ...(ref ? { ref } : {}), text: `${label}: ${phase}.` })
         boundary()
-        consecutiveFailures = answer.isError ? consecutiveFailures + 1 : 0
-        if (answer.stop) {
-          bank.messages.push(...deferred)
-          await save()
-          return answer.isError
-            ? await finish('limited', operatorFailureText(call, body, label), ref ? { failureRef: ref } : {})
-            : await finish('completed', `${label} concluded the operation.`)
+        await save()
+        boundary()
+        toolCalls += entries.length
+        const settled = entries.length === 1
+          ? [await operators.execute({ ...entries[0].call, id: entries[0].callId }).then(
+              value => ({ status: 'fulfilled', value }),
+              reason => ({ status: 'rejected', reason }),
+            )]
+          : await Promise.allSettled(entries.map(entry => operators.execute({ ...entry.call, id: entry.callId })))
+        let earlyExit = null
+        let unconfirmedLabel = null
+        for (let k = 0; k < entries.length; k++) {
+          const entry = entries[k]
+          const slot = settled[k]
+          if (slot.status === 'rejected') {
+            if (!unconfirmedLabel) unconfirmedLabel = entry.label
+            continue
+          }
+          const answer = slot.value
+          const report = answer.report
+          const body = visibleText(answer.content) || '[No text result.]'
+          const readableBody = report ? [report.summary, report.question].filter(Boolean).join('\n\n') : body
+          bank.messages[firstResult + entry.index] = resultMessage(entry.call.id, clip(body, 48_000), answer.isError)
+          for (const m of answer.additionalContexts ?? []) if (m.role === 'user' && Array.isArray(m.content)) deferred.push(createUserMessage({
+            content: textBlocks(clip(visibleText(m.content), 16_000)), source: { kind: 'tool', callId: entry.call.id },
+          }))
+          const phase = answer.isError ? 'failed' : 'succeeded'
+          const ref = await archive({ source: 'operator', callId: entry.callId, tool: entry.call.name, phase, text: operatorEvidence(entry.call, readableBody) })
+          if (report) {
+            reports.push({ summary: readable(report.summary, 1000), ...(report.question ? { question: readable(report.question, 300) } : {}), ...(ref ? { ref } : {}) })
+            if (reports.length > 4) reports.shift()
+          }
+          await emit({ type: 'action', phase, callId: entry.callId, tool: entry.call.name, label: entry.label, output: readable(readableBody, 1500), ...(ref ? { ref } : {}), text: `${entry.label}: ${phase}.` })
+          if (answer.isError) {
+            const sig = operatorCallSignature(entry.call)
+            if (sig === lastFailedSignature) identicalFailures += 1
+            else { lastFailedSignature = sig; identicalFailures = 1 }
+          } else {
+            identicalFailures = 0
+            lastFailedSignature = null
+          }
+          if (!earlyExit) {
+            if (answer.stop) {
+              earlyExit = answer.isError
+                ? ['limited', operatorFailureText(entry.call, body, entry.label), ref ? { failureRef: ref } : {}]
+                : ['completed', `${entry.label} concluded the operation.`, {}]
+            } else if (identicalFailures >= MAX_IDENTICAL_OPERATOR_FAILURES) {
+              earlyExit = [
+                'limited',
+                `${entry.label} failed ${identicalFailures} times in a row with identical arguments. Check the failed operation's reference only if you need the exact error.`,
+                ref ? { failureRef: ref } : {},
+              ]
+            }
+          }
         }
-        if (consecutiveFailures >= MAX_CONSECUTIVE_OPERATOR_FAILURES) {
+        await save()
+        if (unconfirmedLabel) {
+          throw new Handoff('error', `DSH did not confirm the outcome of ${unconfirmedLabel}; inspect it before retrying.`)
+        }
+        boundary()
+        if (earlyExit) {
           bank.messages.push(...deferred)
-          await save()
-          return await finish('limited', `${label} failed after ${consecutiveFailures} consecutive operator errors. Check the failed operation's reference only if you need the exact error.`, ref ? { failureRef: ref } : {})
+          if (deferred.length) await save()
+          return await finish(earlyExit[0], earlyExit[1], earlyExit[2])
         }
       }
       bank.messages.push(...deferred)

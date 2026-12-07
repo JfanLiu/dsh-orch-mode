@@ -8,6 +8,13 @@ DSH providers work without another bundle. To use Antigravity in either role, se
 
 Native DSH and ACP planners can call `read`, `glob`, and `grep` directly under normal DSH permissions. File edits, writes, and shell commands still go through `orch_work`.
 
+## 0.1.7
+
+- **Executor 同轮只读工具并发**：同一轮内连续发出的无副作用只读工具（`read`、`read_image`、`glob`、`grep`、`orch_memory`，单批上限 8）并发执行，回写对话历史、`x:<id>` 证据归档与界面实时动作流严格保持原始调用顺序（不破坏 Prompt Cache），遇到 `edit` / `write` / `pwsh` / `bash` / `report_to_planner` 等工具自动作为严格串行屏障。
+- **Codex / GPT 真实 Token 锚定压缩与多轮溢出自愈**：对 Codex / OpenAI GPT 与 o 系列路由使用模型真实上报的 `TokenUsage`（持久化跨委派 `tokenAnchor`）锚定上下文水位，达到窗口 80%（且不超过 `context - reserveOutput`）才触发约 80% 历史摘要压缩，避免 ~40% 水位过早自压缩击穿 Prompt Cache；非 Codex/GPT 模型保留原字节启发式；支持长委派中多轮 `CONTEXT_WINDOW_EXCEEDED` 自动强制压缩恢复。
+- **同工具同参原地死锁熔断**：移除任意连续 4 次工具报错一刀切误杀逻辑，仅在「同一工具 + 规范化参数连续失败 3 次」的原地死循环时熔断（保留权限/沙箱拒绝立即中止），不再打断正常的 TDD 测试与多步排障。
+- **独立诊断日志**：`dsh-orch-mode` 诊断日志独立写入 `<stateDir>/dsh-orch-mode/diag.log`（前缀 `[ORCH-DIAG]`），不再混入 `antigravity-acp/diag.log`。
+
 ## 0.1.6
 
 - **跨模型 `orch_memory` 参数兼容**：自动归一化严格 Schema 模型（OpenAI / Codex）填充的空串 `""`、空数组 `[]` 及开源/网关模型传入的 `null` 占位参数，消除连续 4 次失败熔断死锁；支持单条简写（`range: "x:25"`、`range: "x:25..28"`、单元素 `refs: ["x:25"]`）及区间 `limit` 自动封顶续读；真正混传多个非空选择器时返回含合法 JSON 示例的自愈报错。

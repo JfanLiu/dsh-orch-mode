@@ -3,9 +3,9 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 /**
- * Temporary bring-up diagnostics, mirroring dsh-antigravity-acp/src/log.mjs so both
- * plugins write to the same durable trail. The host pipes stderr away, so the file
- * is the only record a GUI launch leaves behind.
+ * Dedicated diagnostics sink for dsh-orch-mode (<stateDir>/dsh-orch-mode/diag.log).
+ * Kept separate from antigravity-acp/diag.log so Planner ACP wire events and
+ * Executor model/delegation diagnostics do not interleave in one file.
  *
  * Every path here is best-effort: diagnostics must never break plugin startup.
  */
@@ -13,9 +13,30 @@ import { dirname, join } from 'node:path'
 const DIAG_MAX_BYTES = 256 * 1024
 const DIAG_KEEP_BYTES = 64 * 1024
 
-function diagFilePath() {
+function defaultStateDir() {
   try {
-    return join(homedir(), '.dsh', 'state', 'antigravity-acp', 'diag.log')
+    return join(homedir(), '.dsh', 'state')
+  } catch {
+    return null
+  }
+}
+
+let diagStateDir = defaultStateDir()
+
+/** Point diagnostics at a specific state directory (pass null to reset to default). */
+export function setDiagStateDir(stateDir) {
+  try {
+    if (stateDir === null) diagStateDir = defaultStateDir()
+    else if (typeof stateDir === 'string' && stateDir) diagStateDir = stateDir
+  } catch {
+    /* ignore */
+  }
+}
+
+export function diagFilePath() {
+  try {
+    const base = diagStateDir ?? defaultStateDir()
+    return base ? join(base, 'dsh-orch-mode', 'diag.log') : null
   } catch {
     return null
   }
@@ -31,9 +52,9 @@ function rotateIfNeeded(file) {
   }
 }
 
-/** Write one `[AGY-DIAG]` line to stderr and to the shared diag log. Never throws. */
+/** Write one `[ORCH-DIAG]` line to stderr and to dsh-orch-mode/diag.log. Never throws. */
 export function diag(message) {
-  const line = `[AGY-DIAG] ${message}`
+  const line = `[ORCH-DIAG] ${message}`
   try {
     process.stderr.write(`${line}\n`)
   } catch {

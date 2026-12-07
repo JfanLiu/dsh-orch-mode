@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { execSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,11 +15,10 @@ const outDir = join(root, 'release', `acp-orch-${version}`)
 if (existsSync(outDir)) rmSync(outDir, { recursive: true, force: true })
 mkdirSync(outDir, { recursive: true })
 
-const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 const sums = []
 for (const name of pkgs) {
   const pkgDir = join(root, 'packages', name)
-  execFileSync(npmCmd, ['pack', '--pack-destination', outDir], { cwd: pkgDir, stdio: 'inherit', shell: process.platform === 'win32' })
+  execSync(`npm pack --pack-destination "${outDir}"`, { cwd: pkgDir, stdio: 'inherit' })
   const filename = `${name}-${version}.tgz`
   const full = join(outDir, filename)
   const sha = createHash('sha256').update(readFileSync(full)).digest('hex')

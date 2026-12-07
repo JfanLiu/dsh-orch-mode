@@ -627,6 +627,23 @@ export function createTurnRunner({
     let openKind = null
     let openBuf = ''
     let yieldedToolCall = false
+    let emptyRetries = 0
+    let carryUsage = null
+
+    function mergeTokenUsage(a, b) {
+      if (!a) return b ?? null
+      if (!b) return a
+      const merged = {
+        inputTokens: (a.inputTokens ?? 0) + (b.inputTokens ?? 0),
+        outputTokens: (a.outputTokens ?? 0) + (b.outputTokens ?? 0),
+      }
+      for (const field of ['totalTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']) {
+        if (Number.isSafeInteger(a[field]) || Number.isSafeInteger(b[field])) {
+          merged[field] = (a[field] ?? 0) + (b[field] ?? 0)
+        }
+      }
+      return merged
+    }
 
     function *flushOpen() {
       if (!openKind) return
@@ -702,7 +719,8 @@ export function createTurnRunner({
             if (!state.queue.length) await waitBatchSettle()
           }
           streamPrompt.signal.throwIfAborted()
-          const stepUsage = streamPrompt.usageTracker?.takeStepUsage()
+          const stepUsage = mergeTokenUsage(carryUsage, streamPrompt.usageTracker?.takeStepUsage())
+          carryUsage = null
           if (stepUsage) yield { type: 'usage', usage: stepUsage }
           yieldedToolCall = true
           yield { type: 'finish', reason: { kind: 'tool-calls' } }
@@ -725,7 +743,57 @@ export function createTurnRunner({
           const finalUsage = streamPrompt.usageTracker
             ? streamPrompt.usageTracker.reconcileFinal(item.result?.usage)
             : item.result?.usage
-          if (finalUsage) yield { type: 'usage', usage: finalUsage }
+          const hasResultText = typeof item.result?.text === 'string' && item.result.text.trim().length > 0
+          if (
+            openIndex === 0
+            && !hasResultText
+            && item.result?.stopReason === 'end_turn'
+            && emptyRetries < 1
+            && !signal?.aborted
+            && !streamPrompt.signal.aborted
+          ) {
+            emptyRetries += 1
+            carryUsage = mergeTokenUsage(carryUsage, finalUsage)
+            const prior = streamPrompt
+            const confirmedId = state.confirmedSession?.id
+            const completedWork = new Map(prior.completedWork)
+            for (const [id, result] of prior.receipts) {
+              const workKey = prior.forwarded.get(id)?.workKey ?? null
+              if (workKey !== null) completedWork.set(workKey, result)
+            }
+            const receiptFallback = prior.forwarded.size > 0 && prior.receipts.size === prior.forwarded.size
+              ? [{
+                  type: 'text',
+                  text: [
+                    'DSH continuation: the results below are the actual results for the completed calls in this turn. Use them to answer or continue the current user task. Do not retry completed calls.',
+                    toolReceiptText(prior.forwarded, prior.receipts),
+                  ].join('\n\n'),
+                }]
+              : []
+            const rebuildFallback = () => mergeAdjacentTextBlocks([
+              ...(prior.options.rebuildContent?.() ?? prior.options.contentBlocks),
+              ...receiptFallback,
+            ])
+            const retryBlocks = [{
+              type: 'text',
+              text: 'Your previous turn ended without any output or tool call. Please continue and respond to the request above.',
+            }]
+            diag(`ACP empty completion (${role}:${sessionId}); stopReason=end_turn; retrying (${emptyRetries}/1)`)
+            discardPrompt(state)
+            streamPrompt = startPrompt(state, {
+              ...prior.options,
+              contentBlocks: retryBlocks,
+              acpSessionId: confirmedId,
+              rebuildContent: rebuildFallback,
+              prepareContent(id) {
+                return confirmedId && id === confirmedId ? retryBlocks : rebuildFallback()
+              },
+            }, signal, completedWork)
+            continue
+          }
+          const combinedUsage = mergeTokenUsage(carryUsage, finalUsage)
+          carryUsage = null
+          if (combinedUsage) yield { type: 'usage', usage: combinedUsage }
           if (openIndex === 0) {
             diag(`ACP empty completion (${role}:${sessionId}); stopReason=${item.result?.stopReason}; no reasoning, text or tool call in this step`)
           }

@@ -1,8 +1,9 @@
 import { clientRequestSchema } from '@deepseek-ai/dsh-client-connection'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { createOrchHost } from './orch-host.js'
-import { diag } from './log.js'
+import { diag, setDiagStateDir } from './log.js'
 
+try { setDiagStateDir(dshHomePath('state')) } catch {}
 // Temporary bring-up marker: proves the module was imported at all.
 diag(`orch-mode module loaded pid=${process.pid}`)
 
@@ -45,6 +46,7 @@ export function registerOrchTransport(connection, handler) {
 }
 
 export function apply(ctx, config = {}) {
+  try { setDiagStateDir(ctx?.get?.('homePaths')?.stateDir ?? dshHomePath('state')) } catch {}
   diag(`orch-mode apply called keys=${Object.keys(config ?? {}).join(',')}`)
   const host = createOrchHost({ ctx, root: dshHomePath('state', 'dsh-orch-mode') })
   ctx.provide('dshOrchMode', host)
