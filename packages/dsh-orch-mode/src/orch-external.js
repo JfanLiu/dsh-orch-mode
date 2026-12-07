@@ -1,3 +1,4 @@
+import { classifyFailure } from './orch-failover.js'
 import { randomUUID } from 'node:crypto'
 import { operatorBox, serviceOf } from './orch-exec-tools.js'
 import { ARCHIVE_CAP, formatHandoffAnswer, operatorEvidence, operatorInput, operatorLabel, readable } from './orch-exec-evidence.js'
@@ -142,8 +143,9 @@ export async function runExternalExecutor(entry, request, executionKey) {
       } : {}),
       readExecution: () => live ? store.readExecution() : null,
       saveExecution: value => { if (live && !signal.aborted) store.saveExecution(value) } })
-  } catch {
-    result = { status: 'error', text: 'The external execution backend stopped. Verify any in-flight operation before retrying.' }
+  } catch (error) {
+    const failure = classifyFailure(error)
+    result = { status: 'error', text: 'The external execution backend stopped. Verify any in-flight operation before retrying.', failureKind: count > 0 ? 'operator_uncertain' : failure.kind, failureCode: failure.code }
   } finally {
     live = false
     off?.()
@@ -175,6 +177,7 @@ export async function runExternalExecutor(entry, request, executionKey) {
   return { role: 'executor', runId, mode, provider, model, status, text, iterations, toolCalls: count, refs: [...refs],
     ...(handoff.answerRef ? { answerRef: handoff.answerRef } : {}),
     ...(reports.length ? { reports } : {}), ...(result?.retryable === true && status === 'error' ? { retryable: true } : {}),
+    ...(typeof result?.failureKind === 'string' ? { failureKind: result.failureKind } : {}),
     ...(refs.has(result?.failureRef) ? { failureRef: result.failureRef } : {}),
     ...(['error', 'limited'].includes(status) && typeof result?.failureCode === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(result.failureCode)
       ? { failureCode: result.failureCode } : {}), ...(limitReason ? { limitReason } : {}) }

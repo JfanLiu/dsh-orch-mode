@@ -1,4 +1,4 @@
-import { addUsage, newUsage, scrub, usageSample } from './orch-store.js'
+import { addUsage, newUsage, sampleTotalTokens, scrub, usageSample } from './orch-store.js'
 
 export const ORCH_PRESET = 'orchestrator'
 const readable = b => b.type === 'text' ? b.text : b.type === 'image' || b.type === 'file' ? `[${b.type}: ${b.attachment?.name ?? b.attachment?.attachmentId ?? 'attachment'}]` : ''
@@ -175,9 +175,12 @@ export function recallEvidence(input, search, plannerEnd) {
 
 export function createPlannerMeter() {
   const memo = new WeakMap()
-  return session => {
+  const scan = session => {
     let m = memo.get(session)
-    if (!m || m.cursor > session.seq) { m = { cursor: 0, usage: newUsage(), last: null, preset: session.header?.agentPreset }; memo.set(session, m) }
+    if (!m || m.cursor > session.seq) {
+      m = { cursor: 0, usage: newUsage(), last: null, preset: session.header?.agentPreset, points: [] }
+      memo.set(session, m)
+    }
     for (; m.cursor < session.seq; m.cursor++) {
       const e = session.eventAt(m.cursor)
       if (!e) continue
@@ -190,10 +193,69 @@ export function createPlannerMeter() {
       const raw = d.usage ?? d.stream?.findLast(value => value.type === 'chunk' && value.chunk?.type === 'usage')?.chunk?.usage
       if (!raw && m.last?.key === key) continue
       const sample = usageSample(raw)
-      if (m.last?.key === key) addUsage(m.usage, m.last.sample, -1)
-      addUsage(m.usage, sample)
-      m.last = { key, sample }
+      const tokens = sampleTotalTokens(sample)
+      const at = Number.isSafeInteger(e.time) && e.time > 0 ? e.time : 0
+      if (m.last?.key === key) {
+        addUsage(m.usage, m.last.sample, -1)
+        if (m.last.pointIndex >= 0) {
+          m.points[m.last.pointIndex] = {
+            role: 'planner', at: at || m.points[m.last.pointIndex].at, tokens,
+            input: sample.uncachedInput, output: sample.output, cacheRead: sample.cacheRead, cacheWrite: sample.cacheWrite,
+          }
+        } else if (tokens > 0) {
+          m.last.pointIndex = m.points.push({
+            role: 'planner', at, tokens,
+            input: sample.uncachedInput, output: sample.output, cacheRead: sample.cacheRead, cacheWrite: sample.cacheWrite,
+          }) - 1
+        }
+        addUsage(m.usage, sample)
+        m.last = { key, sample, pointIndex: m.last.pointIndex }
+      } else {
+        addUsage(m.usage, sample)
+        const pointIndex = tokens > 0
+          ? m.points.push({
+              role: 'planner', at, tokens,
+              input: sample.uncachedInput, output: sample.output, cacheRead: sample.cacheRead, cacheWrite: sample.cacheWrite,
+            }) - 1
+          : -1
+        m.last = { key, sample, pointIndex }
+      }
     }
-    return { ...m.usage }
+    return m
   }
+  const read = session => ({ ...scan(session).usage })
+  read.series = session => scan(session).points.filter(p => p.tokens > 0).map(p => ({ ...p }))
+  return read
+}
+
+/** Merge planner + executor usage samples into a bounded cumulative time series. */
+export function buildUsageSeries(plannerPoints = [], storePoints = [], maxPoints = 120) {
+  const combined = []
+  let seq = 0
+  for (const p of plannerPoints) {
+    if (p && p.tokens > 0) combined.push({ role: 'planner', at: Number.isSafeInteger(p.at) ? p.at : 0, tokens: p.tokens, order: seq++ })
+  }
+  for (const p of storePoints) {
+    if (p && p.tokens > 0 && (p.role === 'planner' || p.role === 'executor')) {
+      combined.push({ role: p.role, at: Number.isSafeInteger(p.at) ? p.at : 0, tokens: p.tokens, order: seq++ })
+    }
+  }
+  if (!combined.length) return []
+  combined.sort((a, b) => (a.at - b.at) || (a.order - b.order))
+  let planner = 0, executor = 0
+  const cumulative = []
+  for (const item of combined) {
+    if (item.role === 'planner') planner += item.tokens
+    else executor += item.tokens
+    cumulative.push({ at: item.at, planner, executor, total: planner + executor })
+  }
+  if (cumulative.length <= maxPoints) return cumulative
+  const cap = Math.max(2, maxPoints)
+  const sampled = []
+  const last = cumulative.length - 1
+  for (let i = 0; i < cap; i++) {
+    const idx = i === cap - 1 ? last : Math.round((i * last) / (cap - 1))
+    sampled.push(cumulative[idx])
+  }
+  return sampled
 }

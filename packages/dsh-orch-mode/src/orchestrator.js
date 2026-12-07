@@ -1,6 +1,60 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { runOrchExecution } from './orch-exec.js'
 import { MAX_RECALL_PAGES, recallEvidence } from './orch-memory.js'
+import { isPlannerBlockedTool, plannerBlockedErrorText } from './orch-policy.js'
+
+const PLANNER_META_TOOLS = new Set(['orch_work', 'orch_memory'])
+
+export function wrapPlannerToolExecution(registry, host) {
+  if (!registry || typeof registry.execute !== 'function') return () => {}
+  const original = registry.execute
+  const wrapped = async function wrappedPlannerExecute(req, ...rest) {
+    const agent = req?.agent
+    const session = agent?.session
+    if (!session || !Array.isArray(req?.calls) || !host?.attached?.(session) || host?.allowedOperator?.(agent)) {
+      return original.call(this, req, ...rest)
+    }
+    const readonly = host.plannerPolicy?.(session)?.mode === 'readonly'
+    const allowedCalls = []
+    const blockedById = new Map()
+    for (const call of req.calls) {
+      const name = typeof call?.name === 'string' ? call.name : ''
+      if (!name || PLANNER_META_TOOLS.has(name)) {
+        allowedCalls.push(call)
+        continue
+      }
+      const isWrite = isPlannerBlockedTool(name)
+      if (readonly && isWrite) {
+        try { host.recordPlannerStat?.(session, 'plannerBlocked', 1) } catch {}
+        blockedById.set(call.id, {
+          callId: call.id,
+          name,
+          result: { isError: true, content: [{ type: 'text', text: plannerBlockedErrorText(name) }] },
+        })
+      } else {
+        try { host.recordPlannerStat?.(session, isWrite ? 'plannerWrite' : 'plannerRead', 1) } catch {}
+        allowedCalls.push(call)
+      }
+    }
+    if (blockedById.size === 0) return original.call(this, req, ...rest)
+    if (allowedCalls.length === 0) {
+      return {
+        results: req.calls.map(c => blockedById.get(c.id)),
+        concluded: false,
+      }
+    }
+    const batch = await original.call(this, { ...req, calls: allowedCalls }, ...rest)
+    const allowedById = new Map((batch?.results ?? []).map(item => [item.callId, item]))
+    return {
+      ...batch,
+      results: req.calls.map(c => blockedById.get(c.id) ?? allowedById.get(c.id)).filter(Boolean),
+    }
+  }
+  registry.execute = wrapped
+  return () => {
+    if (registry.execute === wrapped) registry.execute = original
+  }
+}
 
 export const name = 'dsh-orch-mode/tools'
 export const inject = ['tools', 'systemPrompt', 'dshOrchMode', 'llm']
@@ -16,6 +70,11 @@ const output = { schema: { type: 'object', additionalProperties: true }, render:
 export function apply(ctx) {
   const host = ctx.dshOrchMode
   ctx.systemPrompt.section({ name: 'dsh-orch-mode', order: 640, text: ORCH_GUIDANCE, interpolate: false })
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => wrapPlannerToolExecution(ctx.tools, host), 'dsh-orch-mode: planner tool policy')
+  } else {
+    wrapPlannerToolExecution(ctx.tools, host)
+  }
   ctx.tools.register(defineTool({
     name: 'orch_work',
     description: 'Delegate one coherent, outcome-focused brief to the persistent executor. Keep detailed inspection and multi-step execution in the executor; returns a concise handoff with labeled evidence.',

@@ -74,7 +74,7 @@ const { createAssistantMessage, createToolResultMessage } = await import('@deeps
 const { diag, diagFilePath, setDiagStateDir } = await import('../src/log.js')
 const { runOrchExecution } = await import('../src/orch-exec.js')
 const { userText } = await import('../src/orch-exec-replay.js')
-const { isCodexOrGptRoute, portableCut } = await import('../src/orch-generic-executor.js')
+const { compactPortable, isCodexOrGptRoute, portableCut, portableTransport } = await import('../src/orch-generic-executor.js')
 
 function makeInMemoryStore() {
   let savedExecution = null
@@ -495,4 +495,98 @@ test('dsh-orch-mode diag writes [ORCH-DIAG] into dedicated dsh-orch-mode/diag.lo
     setDiagStateDir(null)
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('v0.1.7 portableTransport only sends explicit positive output budgets, bounded by context', async t => {
+  const cases = [
+    { name: '800k context alone', context: 800_000, expected: undefined, reserve: 16_384 },
+    { name: 'no model limits', expected: undefined, reserve: 16_384 },
+    { name: 'invalid output budgets', context: 800_000, defaultMaxTokens: 0, outputCap: -1, expected: undefined, reserve: 16_384 },
+    { name: 'fractional budgets ignored', context: 800_000, defaultMaxTokens: 1.5, outputCap: NaN, expected: undefined, reserve: 16_384 },
+    { name: 'default capped at half odd context', context: 100_001, defaultMaxTokens: 90_000, expected: 50_000, reserve: 25_000 },
+    { name: 'outputCap capped at half context', context: 100_001, outputCap: 70_000, expected: 50_000, reserve: 25_000 },
+    { name: 'both explicit caps use minimum', context: 800_000, defaultMaxTokens: 32_768, outputCap: 8_192, expected: 8_192, reserve: 8_192 },
+    { name: 'default without context', defaultMaxTokens: 32_768, expected: 32_768, reserve: 32_768 },
+    { name: 'minimum context cap is one', context: 1, outputCap: 10, expected: 1, reserve: 1 },
+  ]
+  for (const c of cases) await t.test(c.name, async () => {
+    const preparedConfigs = [], requests = []
+    const llm = {
+      resolveModelInfo: async () => ({ context: { contextWindow: c.context }, defaultMaxTokens: c.defaultMaxTokens }),
+      prepareCall: async config => {
+        preparedConfigs.push(config)
+        return { config, stream: async function* (request) { requests.push(request) } }
+      },
+    }
+    const transport = await portableTransport(llm, 'deepseek', 'deepseek-reasoner', undefined, undefined, c.outputCap)
+    assert.equal(transport.maxTokens, c.expected)
+    assert.equal(transport.reserveOutput, c.reserve)
+    for await (const _ of transport.stream({ messages: [], tools: [] })) {}
+    assert.equal(Object.hasOwn(preparedConfigs[0], 'maxTokens'), c.expected !== undefined)
+    assert.equal(preparedConfigs[0].maxTokens, c.expected)
+    assert.equal(Object.hasOwn(requests[0], 'maxTokens'), c.expected !== undefined)
+    assert.equal(requests[0].maxTokens, c.expected)
+    // Both reserve paths (including fallback without reserveOutput) remain finite and safe.
+    for (const shape of [transport, { context: transport.context, maxTokens: transport.maxTokens }]) {
+      assert.equal(portableCut([userText('short history')], shape, [], false), 0)
+      assert.equal(portableCut([userText('old'), userText('new')], shape, [], true), 1)
+    }
+  })
+})
+
+test('v0.1.7 compactPortable explicit 16384 budget respects configured and context caps', async t => {
+  for (const c of [
+    { name: 'context alone leaves 16384', context: 800_000, expected: 16_384 },
+    { name: 'context alone truncates explicit summary budget', context: 20_001, expected: 10_000 },
+    { name: 'default truncates summary budget', context: 800_000, defaultMaxTokens: 8_192, expected: 8_192 },
+    { name: 'outputCap truncates summary budget', context: 800_000, outputCap: 4_096, expected: 4_096 },
+    { name: 'no limits preserves explicit summary budget', expected: 16_384 },
+  ]) await t.test(c.name, async () => {
+    const calls = []
+    const llm = {
+      resolveModelInfo: async () => ({ context: { contextWindow: c.context }, defaultMaxTokens: c.defaultMaxTokens }),
+      prepareCall: async config => {
+        calls.push(config)
+        return { config, stream: async function* (req) {
+          assert.equal(req.maxTokens, calls.length === 1 ? c.expected : 128)
+          yield* emitTextTurn('Short summary')
+        } }
+      },
+    }
+    const transport = await portableTransport(llm, 'deepseek', 'deepseek-reasoner', undefined, undefined, c.outputCap)
+    const result = await compactPortable(transport.stream, { signal: new AbortController().signal }, [userText('old history '.repeat(100))])
+    assert.ok(result.carrier)
+    assert.equal(calls[0].maxTokens, c.expected)
+    // A lower per-call override must not be increased to the configured default.
+    for await (const _ of transport.stream({ maxTokens: 128 })) {}
+    assert.equal(calls[1].maxTokens, 128)
+  })
+})
+
+test('v0.1.7 executor normal and wrap-up calls omit maxTokens without a configured output budget', async () => {
+  const store = makeInMemoryStore()
+  const { ctx, agent, toolContext } = makeMockHarness({
+    toolDefs: [{ name: 'read', description: 'read', parameters: { type: 'object', properties: {} } }],
+    executeTool: async ({ calls }) => ({ results: [{ callId: calls[0].id, result: { isError: false, content: [{ type: 'text', text: 'ok' }] } }] }),
+    streamImpl: async function* () {},
+  })
+  const configs = [], requests = []
+  ctx.llm.resolveModelInfo = async () => ({ context: { contextWindow: 800_000 } })
+  ctx.llm.prepareCall = async config => {
+    configs.push(config)
+    return { config, stream: async function* (req) {
+      requests.push(req)
+      if (requests.length === 1) yield* emitToolCallsTurn([{ id: 'read1', name: 'read', arguments: { file_path: 'a.txt' } }])
+      else yield* emitTextTurn('Completed read; operation budget reached.')
+    } }
+  }
+  const result = await runOrchExecution({
+    ctx, agent, toolContext, store, provider: 'deepseek', model: 'deepseek-reasoner',
+    mode: 'autonomous', access: 'workspace', instruction: 'Read one file.', limits: { maxIterations: 1 },
+  })
+  assert.equal(result.status, 'limited', result.text)
+  assert.equal(result.toolCalls, 1)
+  assert.equal(configs.length, 2, 'normal request followed by budget wrap-up')
+  assert.ok(configs.every(c => !Object.hasOwn(c, 'maxTokens')))
+  assert.ok(requests.every(r => !Object.hasOwn(r, 'maxTokens')))
 })

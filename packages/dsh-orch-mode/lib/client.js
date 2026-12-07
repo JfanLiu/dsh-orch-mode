@@ -66,6 +66,16 @@ window.__ModuleLoader__.load({
 				orchPlanner: "Planner",
 				orchExecutor: "Executor",
 				orchUsageTitle: "Model usage in this session",
+				orchPolicyTitle: "Planner tool policy",
+				orchPolicyReadonly: "Read-only (Recommended)",
+				orchPolicyFull: "Free (All tools)",
+				orchPolicyHint: "Read-only blocks planner direct file writes and shell commands so edits/tests go through orch_work.",
+				orchDivisionDirect: "Planner direct",
+				orchDivisionRead: "Read",
+				orchDivisionWrite: "Write/Cmd",
+				orchDivisionBlocked: "Blocked",
+				orchDivisionDelegated: "Delegated",
+				orchDivisionExecTools: "exec tools",
 				orchUsageCompact: "{role} cache {cache} · {total} tok",
 				orchCalls: "Calls",
 				orchCacheSamples: "Calls reporting cache data",
@@ -86,7 +96,32 @@ window.__ModuleLoader__.load({
 				catalogSlow: "The provider is taking longer than usual.",
 				orchToolInput: "Input",
 				orchToolOutput: "Output",
-				orchActive: "Active"
+				orchActive: "Active",
+				orchPlannerSpeed: "Planner · Speed",
+				orchExecutorSpeed: "Executor · Speed",
+				orchSpeedStandard: "Standard",
+				orchSpeedFast: "Fast",
+				orchSpeedUltrafast: "Ultrafast",
+				orchPlannerPool: "Planner pool",
+				orchExecutorPool: "Executor pool",
+				orchPoolCount: "{n} models",
+				orchPoolEmpty: "Not configured",
+				orchPoolGlobal: "Global",
+				orchPoolSession: "This session",
+				orchPoolUseGlobal: "Use global",
+				orchPoolAdd: "+ Add fallback model",
+				orchPoolMoveUp: "Move up",
+				orchPoolMoveDown: "Move down",
+				orchPoolRemove: "Remove",
+				orchPoolRestore: "Reset health & restore #1",
+				orchPoolHealthCooldown: "Cooldown",
+				orchPoolHealthBlocked: "Blocked",
+				orchPoolHealthDisabled: "Disabled",
+				orchPoolFailoverNote: "Switched: {from} → {to} ({reason})",
+				orchPoolExhaustedNote: "All pool routes failed ({reason})",
+				orchPoolActiveTag: "Active",
+				orchUsageTotal: "Total",
+				orchUsageCurveEmpty: "Token curve will appear after the first model call."
 			},
 			zh: {
 				orchRoleSettings: "编排模型设置",
@@ -145,6 +180,16 @@ window.__ModuleLoader__.load({
 				orchPlanner: "编排",
 				orchExecutor: "执行",
 				orchUsageTitle: "本会话的分角色用量",
+				orchPolicyTitle: "编排工具权限",
+				orchPolicyReadonly: "只读约束（推荐）",
+				orchPolicyFull: "自由模式",
+				orchPolicyHint: "只读约束下，编排端禁止直接写文件和执行命令，所有改动与测试必须通过 orch_work 委派给执行端。",
+				orchDivisionDirect: "编排直调",
+				orchDivisionRead: "只读",
+				orchDivisionWrite: "写/命令",
+				orchDivisionBlocked: "已拦截",
+				orchDivisionDelegated: "委派执行",
+				orchDivisionExecTools: "内部工具",
 				orchUsageCompact: "{role} 缓存 {cache} · {total} tok",
 				orchCalls: "调用数",
 				orchCacheSamples: "提供缓存数据的调用",
@@ -165,7 +210,32 @@ window.__ModuleLoader__.load({
 				catalogSlow: "此服务商的模型列表加载较慢。",
 				orchToolInput: "输入",
 				orchToolOutput: "输出",
-				orchActive: "运行中"
+				orchActive: "运行中",
+				orchPlannerSpeed: "编排 · 速度档位",
+				orchExecutorSpeed: "执行 · 速度档位",
+				orchSpeedStandard: "标准",
+				orchSpeedFast: "Fast",
+				orchSpeedUltrafast: "Ultrafast",
+				orchPlannerPool: "编排模型池",
+				orchExecutorPool: "执行模型池",
+				orchPoolCount: "{n} 个候选",
+				orchPoolEmpty: "未配置",
+				orchPoolGlobal: "全局默认",
+				orchPoolSession: "仅本会话",
+				orchPoolUseGlobal: "恢复全局",
+				orchPoolAdd: "+ 添加备选模型",
+				orchPoolMoveUp: "上移",
+				orchPoolMoveDown: "下移",
+				orchPoolRemove: "移除",
+				orchPoolRestore: "重置状态并切回首选",
+				orchPoolHealthCooldown: "冷却中",
+				orchPoolHealthBlocked: "已封锁",
+				orchPoolHealthDisabled: "已禁用",
+				orchPoolFailoverNote: "已自动切主：{from} → {to}（{reason}）",
+				orchPoolExhaustedNote: "模型池候选已全部不可用（{reason}）",
+				orchPoolActiveTag: "当前",
+				orchUsageTotal: "合计",
+				orchUsageCurveEmpty: "首次模型调用后将实时绘制 Token 增长曲线。"
 			}
 		};
 		//#endregion
@@ -219,7 +289,9 @@ window.__ModuleLoader__.load({
 		const ORCH_RPC = Object.freeze({
 			state: "orch/state",
 			select: "orch/select",
-			configure: "orch/configure"
+			configure: "orch/configure",
+			pools: "orch/pools",
+			policy: "orch/policy"
 		});
 		const EMPTY = Object.freeze({
 			enabled: false,
@@ -230,7 +302,38 @@ window.__ModuleLoader__.load({
 			selectionSaved: false,
 			models: [],
 			controls: {},
+			pools: {
+				planner: { entries: [], scope: "global" },
+				executor: { entries: [], scope: "global" }
+			},
+			globalPools: {
+				version: 1,
+				planner: [],
+				executor: []
+			},
+			routeHealth: {
+				planner: {},
+				executor: {}
+			},
+			failover: {
+				planner: null,
+				executor: null
+			},
 			usage: null,
+			usageSeries: [],
+			plannerPolicy: {
+				mode: "readonly",
+				scope: "global",
+				defaultMode: "readonly",
+				sessionMode: null
+			},
+			toolStats: {
+				plannerRead: 0,
+				plannerWrite: 0,
+				plannerBlocked: 0,
+				delegations: 0,
+				executorTools: 0
+			},
 			hasExecution: false,
 			resetRevision: null,
 			activeRole: null,
@@ -248,7 +351,10 @@ window.__ModuleLoader__.load({
 			refresh: noop,
 			select: refuse,
 			selectPlanner: refuse,
-			configure: refuse
+			configure: refuse,
+			savePool: refuse,
+			resetPoolHealth: refuse,
+			setPolicy: refuse
 		};
 		const text = (value) => typeof value === "string" && value.trim() !== "";
 		const ids = (list) => Array.isArray(list) ? [...new Set(list.filter(text))] : [];
@@ -263,13 +369,16 @@ window.__ModuleLoader__.load({
 				const entry = value.controls?.[role];
 				if (!sameOrchRoute(entry, routes[role]) || !Array.isArray(entry.efforts) || !(entry.reasoningEffort === null || text(entry.reasoningEffort)) || !(entry.defaultEffort === null || text(entry.defaultEffort))) continue;
 				const efforts = ids(entry.efforts);
+				const speedModes = ids(entry.speedModes);
 				controls[role] = {
 					provider: entry.provider,
 					model: entry.model,
 					efforts,
 					reasoningEffort: entry.reasoningEffort,
 					defaultEffort: entry.defaultEffort,
-					effortNames: Object.fromEntries(efforts.filter((id) => text(entry.effortNames?.[id])).map((id) => [id, entry.effortNames[id]]))
+					effortNames: Object.fromEntries(efforts.filter((id) => text(entry.effortNames?.[id])).map((id) => [id, entry.effortNames[id]])),
+					speedModes,
+					speedMode: text(entry.speedMode) && speedModes.includes(entry.speedMode) ? entry.speedMode : null
 				};
 			}
 			return controls;
@@ -378,6 +487,54 @@ window.__ModuleLoader__.load({
 					"slow",
 					"failed"
 				].includes(item.status)) : [];
+				const readPoolEntries = (entries) => Array.isArray(entries) ? entries.filter((item) => text(item?.id)).map((item) => ({
+					id: item.id,
+					...item.reasoningEffort === null ? { reasoningEffort: null } : text(item.reasoningEffort) ? { reasoningEffort: item.reasoningEffort } : {},
+					...item.speedMode === null ? { speedMode: null } : text(item.speedMode) ? { speedMode: item.speedMode } : {}
+				})) : [];
+				const readPool = (raw) => ({
+					entries: readPoolEntries(raw?.entries),
+					scope: raw?.scope === "session" ? "session" : "global"
+				});
+				const pools = {
+					planner: readPool(value.pools?.planner),
+					executor: readPool(value.pools?.executor)
+				};
+				const globalPools = {
+					version: 1,
+					planner: readPoolEntries(value.globalPools?.planner),
+					executor: readPoolEntries(value.globalPools?.executor)
+				};
+				const routeHealth = {
+					planner: value.routeHealth?.planner && typeof value.routeHealth.planner === "object" ? value.routeHealth.planner : {},
+					executor: value.routeHealth?.executor && typeof value.routeHealth.executor === "object" ? value.routeHealth.executor : {}
+				};
+				const failover = {
+					planner: value.failover?.planner && typeof value.failover.planner === "object" ? value.failover.planner : null,
+					executor: value.failover?.executor && typeof value.failover.executor === "object" ? value.failover.executor : null
+				};
+				const usageSeries = Array.isArray(value.usageSeries) ? value.usageSeries.filter((p) => p && Number.isFinite(p.planner) && Number.isFinite(p.executor)).map((p) => ({
+					at: Number.isSafeInteger(p.at) ? p.at : 0,
+					planner: p.planner,
+					executor: p.executor,
+					total: Number.isFinite(p.total) ? p.total : p.planner + p.executor
+				})) : [];
+				const rawPolicy = value.plannerPolicy && typeof value.plannerPolicy === "object" ? value.plannerPolicy : null;
+				const plannerPolicy = {
+					mode: rawPolicy?.mode === "full" ? "full" : "readonly",
+					scope: rawPolicy?.scope === "session" ? "session" : "global",
+					defaultMode: rawPolicy?.defaultMode === "full" ? "full" : "readonly",
+					sessionMode: rawPolicy?.sessionMode === "full" || rawPolicy?.sessionMode === "readonly" ? rawPolicy.sessionMode : null
+				};
+				const rawStats = value.toolStats && typeof value.toolStats === "object" ? value.toolStats : null;
+				const statCount = (k) => Number.isSafeInteger(rawStats?.[k]) && rawStats[k] > 0 ? rawStats[k] : 0;
+				const toolStats = {
+					plannerRead: statCount("plannerRead"),
+					plannerWrite: statCount("plannerWrite"),
+					plannerBlocked: statCount("plannerBlocked"),
+					delegations: statCount("delegations"),
+					executorTools: statCount("executorTools")
+				};
 				return {
 					enabled: true,
 					planner,
@@ -392,7 +549,14 @@ window.__ModuleLoader__.load({
 						executorRoute,
 						controls: value.controls
 					}),
+					pools,
+					globalPools,
+					routeHealth,
+					failover,
 					usage: value.usage ?? null,
+					usageSeries,
+					plannerPolicy,
+					toolStats,
 					hasExecution: value.hasExecution === true,
 					resetRevision: Number.isSafeInteger(value.resetRevision) && value.resetRevision >= 0 ? value.resetRevision : null,
 					activity: activities.at(-1) ?? null,
@@ -558,10 +722,11 @@ window.__ModuleLoader__.load({
 				}, (next) => external ? next.plannerRoute?.enabled === true && (!text(patch.model) || next.plannerRoute.model === patch.model) : next.plannerRoute?.enabled !== true && (!nativeRoute || sameOrchRoute(next.planner, nativeRoute)));
 			};
 			const configure = async (role, route, field, value) => {
-				if (!eligible() || write || !snapshot.enabled || snapshot.error || role !== "executor") return "unavailable";
+				if (!eligible() || write || !snapshot.enabled || snapshot.error) return "unavailable";
+				if (role !== "executor" && !(role === "planner" && field === "speedMode")) return "unavailable";
 				const entry = snapshot.controls[role];
 				if (!sameOrchRoute(route, entry)) return "unavailable";
-				const choices = field === "reasoningEffort" ? entry.efforts : void 0;
+				const choices = field === "reasoningEffort" ? entry.efforts : field === "speedMode" ? entry.speedModes : void 0;
 				if (!choices?.length || value !== null && !choices.includes(value)) return "unavailable";
 				if (entry[field] === value) return "ok";
 				const { provider, model } = route;
@@ -572,12 +737,42 @@ window.__ModuleLoader__.load({
 					[field]: value
 				}, (next) => sameOrchRoute(route, next.controls[role]) && next.controls[role][field] === value);
 			};
+			const savePool = async (role, scope, entries) => {
+				if (!eligible() || write || !snapshot.enabled || snapshot.error) return "unavailable";
+				if (role !== "planner" && role !== "executor") return "unavailable";
+				if (scope !== "global" && scope !== "session") return "unavailable";
+				return commit(ORCH_RPC.pools, {
+					action: "save",
+					role,
+					scope,
+					entries
+				}, () => true);
+			};
+			const resetPoolHealth = async (role, options = {}) => {
+				if (!eligible() || write || !snapshot.enabled || snapshot.error) return "unavailable";
+				if (role !== "planner" && role !== "executor") return "unavailable";
+				return commit(ORCH_RPC.pools, {
+					action: "reset-health",
+					role,
+					...text(options?.id) ? { id: options.id } : {},
+					...options?.restorePrimary === true ? { restorePrimary: true } : {}
+				}, () => true);
+			};
+			const setPolicy = async (mode, scope = "session") => {
+				if (!eligible() || write || !snapshot.enabled || snapshot.error) return "unavailable";
+				if (mode !== "readonly" && mode !== "full" && mode !== null) return "unavailable";
+				if (scope !== "global" && scope !== "session") return "unavailable";
+				return commit(ORCH_RPC.policy, { mode, scope }, () => true);
+			};
 			return {
 				getSnapshot: () => snapshot,
 				refresh,
 				select,
 				selectPlanner,
 				configure,
+				savePool,
+				resetPoolHealth,
+				setPolicy,
 				subscribe(fn) {
 					listeners.add(fn);
 					if (listeners.size === 1) {
@@ -637,6 +832,21 @@ window.__ModuleLoader__.load({
 		//#endregion
 		//#region src/client/role-rows.js
 		/** Pure Orch capsule menu row builder (no JSX, no DOM) for deterministic UI & testing. */
+		function speedModeLabel(mode, t) {
+			if (mode === "fast") return t("orchSpeedFast");
+			if (mode === "ultrafast") return t("orchSpeedUltrafast");
+			return t("orchSpeedStandard");
+		}
+		function buildSpeedItems(modes, t) {
+			if (!Array.isArray(modes) || !modes.length) return [];
+			return [{
+				id: null,
+				label: t("orchSpeedStandard")
+			}, ...modes.map((id) => ({
+				id,
+				label: speedModeLabel(id, t)
+			}))];
+		}
 		function activePlannerInfo(orchState, directoryState, t) {
 			const route = orchState?.plannerRoute;
 			if (route?.enabled === true) {
@@ -651,9 +861,13 @@ window.__ModuleLoader__.load({
 					label,
 					provider: hit?.provider ?? null,
 					model: hit?.model ?? null,
+					route: null,
 					efforts,
 					selectedEffort,
 					effortLabel,
+					speedModes: [],
+					speedMode: null,
+					speedLabel: null,
 					busy: route.busy === true || orchState?.saving === true
 				};
 			}
@@ -682,15 +896,24 @@ window.__ModuleLoader__.load({
 			}))] : [];
 			const selectedEffort = current?.reasoningEffort ?? reasoning?.defaultEffort ?? null;
 			const effortLabel = efforts.find((e) => e.id === selectedEffort)?.label ?? null;
+			const speedModes = matchingControls && Array.isArray(fallbackControl?.speedModes) ? fallbackControl.speedModes : [];
+			const speedMode = matchingControls ? fallbackControl?.speedMode ?? null : null;
 			return {
 				external: false,
 				id: currentId,
 				label: modelEntry?.name ?? shownModel?.name ?? current?.model ?? t("orchPickRoute"),
 				provider: current?.provider ?? null,
 				model: current?.model ?? null,
+				route: current?.provider && current?.model ? {
+					provider: current.provider,
+					model: current.model
+				} : null,
 				efforts,
 				selectedEffort,
 				effortLabel,
+				speedModes,
+				speedMode,
+				speedLabel: speedMode ? speedModeLabel(speedMode, t) : null,
 				busy: orchState?.saving === true || Boolean(directoryState?.pending)
 			};
 		}
@@ -707,6 +930,8 @@ window.__ModuleLoader__.load({
 			}))] : [];
 			const selectedEffort = ctrl?.reasoningEffort ?? ctrl?.defaultEffort ?? null;
 			const effortLabel = efforts.find((e) => e.id === selectedEffort)?.label ?? null;
+			const speedModes = Array.isArray(ctrl?.speedModes) ? ctrl.speedModes : [];
+			const speedMode = ctrl?.speedMode ?? null;
 			return {
 				id: orchState?.executor ?? null,
 				label,
@@ -717,6 +942,9 @@ window.__ModuleLoader__.load({
 				efforts,
 				selectedEffort,
 				effortLabel,
+				speedModes,
+				speedMode,
+				speedLabel: speedMode ? speedModeLabel(speedMode, t) : null,
 				hasExecution: orchState?.hasExecution === true
 			};
 		}
@@ -774,10 +1002,11 @@ window.__ModuleLoader__.load({
 				providerName: m.providerName ?? m.provider,
 				model: m.model
 			}));
+			const formatRoleValue = (info) => [info.label, info.effortLabel, info.speedLabel ? `⚡${info.speedLabel}` : null].filter(Boolean).join(" · ");
 			const rows = [{
 				id: "planner-model",
 				label: t("orchPlannerLabel"),
-				value: planner.effortLabel ? `${planner.label} · ${planner.effortLabel}` : planner.label,
+				value: formatRoleValue(planner),
 				items: plannerItems,
 				selected: plannerItems.some((item) => item.id === planner.id && item.kind === (planner.external ? "external" : "native")) ? planner.id : null,
 				disabled: planner.busy,
@@ -792,10 +1021,19 @@ window.__ModuleLoader__.load({
 				disabled: planner.busy,
 				searchable: false
 			});
+			if (planner.speedModes.length) rows.push({
+				id: "planner-speed",
+				label: t("orchPlannerSpeed"),
+				value: speedModeLabel(planner.speedMode, t),
+				items: buildSpeedItems(planner.speedModes, t),
+				selected: planner.speedMode,
+				disabled: planner.busy,
+				searchable: false
+			});
 			rows.push({
 				id: "executor-model",
 				label: t("orchExecutorLabel"),
-				value: executor.effortLabel ? `${executor.label} · ${executor.effortLabel}` : executor.label,
+				value: formatRoleValue(executor),
 				items: executorItems,
 				selected: executor.id,
 				disabled: orchState.saving === true,
@@ -810,12 +1048,274 @@ window.__ModuleLoader__.load({
 				disabled: orchState.saving === true,
 				searchable: false
 			});
+			if (executor.speedModes.length) rows.push({
+				id: "executor-speed",
+				label: t("orchExecutorSpeed"),
+				value: speedModeLabel(executor.speedMode, t),
+				items: buildSpeedItems(executor.speedModes, t),
+				selected: executor.speedMode,
+				disabled: orchState.saving === true,
+				searchable: false
+			});
 			return rows;
 		}
 		function capsuleTriggerText({ orchState, directoryState, t }) {
 			const planner = activePlannerInfo(orchState, directoryState, t);
 			const executor = activeExecutorInfo(orchState, t);
-			return `${fill(t("orchPlannerSummary"), { model: planner.label })} · ${fill(t("orchExecutorSummary"), { model: executor.label })}`;
+			const pName = planner.speedLabel ? `${planner.label} ⚡${planner.speedLabel}` : planner.label;
+			const eName = executor.speedLabel ? `${executor.label} ⚡${executor.speedLabel}` : executor.label;
+			return `${fill(t("orchPlannerSummary"), { model: pName })} · ${fill(t("orchExecutorSummary"), { model: eName })}`;
+		}
+		function formatClock(ms) {
+			if (!Number.isSafeInteger(ms) || ms <= 0) return "";
+			try {
+				const d = new Date(ms);
+				return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+			} catch {
+				return "";
+			}
+		}
+		function OrchTokenChart({ series, plannerTotal, executorTotal, t }) {
+			const pts = Array.isArray(series) ? series : [];
+			const compact = new Intl.NumberFormat(void 0, { notation: "compact", maximumFractionDigits: 1 });
+			const full = new Intl.NumberFormat();
+			const combined = (plannerTotal ?? 0) + (executorTotal ?? 0);
+			const fmtCompact = (n) => Number.isFinite(n) && n > 0 ? compact.format(n) : "0";
+			const fmtFull = (n) => Number.isFinite(n) ? full.format(Math.round(n)) : "0";
+			if (!pts.length) {
+				return /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+					className: "dshOrchChartEmpty",
+					children: t("orchUsageCurveEmpty")
+				});
+			}
+			const W = 280, H = 84, padL = 6, padR = 6, padT = 10, padB = 16;
+			const plotW = W - padL - padR, plotH = H - padT - padB;
+			const maxVal = Math.max(1, ...pts.map((p) => Math.max(p.planner, p.executor, p.total ?? 0)));
+			const normalized = pts.length === 1 ? [{ at: pts[0].at, planner: 0, executor: 0, total: 0 }, pts[0]] : pts;
+			const xAt = (i) => padL + (normalized.length > 1 ? i / (normalized.length - 1) * plotW : plotW);
+			const yAt = (v) => padT + plotH - Math.max(0, Math.min(1, v / maxVal)) * plotH;
+			const lineFor = (key) => normalized.map((p, i) => `${xAt(i).toFixed(1)},${yAt(p[key]).toFixed(1)}`).join(" ");
+			const areaFor = (key) => `${padL},${(padT + plotH).toFixed(1)} ${lineFor(key)} ${xAt(normalized.length - 1).toFixed(1)},${(padT + plotH).toFixed(1)}`;
+			const last = normalized[normalized.length - 1];
+			const startClock = formatClock(pts[0]?.at);
+			const endClock = formatClock(pts[pts.length - 1]?.at);
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+				className: "dshOrchChartBox",
+				children: [
+					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: "dshOrchChartLegend",
+						children: [
+							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+								className: "dshOrchChartLegendItem",
+								title: `${t("orchUsageTotal")}: ${fmtFull(combined)}`,
+								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: "dshOrchChartDot dshOrchDotTotal" }), `${t("orchUsageTotal")} ${fmtCompact(combined)}`]
+							}),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+								className: "dshOrchChartLegendItem",
+								title: `${t("orchPlanner")}: ${fmtFull(plannerTotal ?? 0)}`,
+								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: "dshOrchChartDot dshOrchDotPlanner" }), `${t("orchPlanner")} ${fmtCompact(plannerTotal ?? 0)}`]
+							}),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+								className: "dshOrchChartLegendItem",
+								title: `${t("orchExecutor")}: ${fmtFull(executorTotal ?? 0)}`,
+								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: "dshOrchChartDot dshOrchDotExecutor" }), `${t("orchExecutor")} ${fmtCompact(executorTotal ?? 0)}`]
+							})
+						]
+					}),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("svg", {
+						className: "dshOrchChartSvg",
+						viewBox: `0 0 ${W} ${H}`,
+						role: "img",
+						"aria-label": t("orchUsageTitle"),
+						children: [
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("line", { x1: padL, y1: padT, x2: W - padR, y2: padT, className: "dshOrchChartGrid" }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("line", { x1: padL, y1: padT + plotH / 2, x2: W - padR, y2: padT + plotH / 2, className: "dshOrchChartGrid" }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("line", { x1: padL, y1: padT + plotH, x2: W - padR, y2: padT + plotH, className: "dshOrchChartAxis" }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("polygon", { points: areaFor("planner"), className: "dshOrchChartAreaPlanner" }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("polygon", { points: areaFor("executor"), className: "dshOrchChartAreaExecutor" }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("polyline", { points: lineFor("total"), className: "dshOrchChartLineTotal" }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("polyline", { points: lineFor("planner"), className: "dshOrchChartLinePlanner" }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("polyline", { points: lineFor("executor"), className: "dshOrchChartLineExecutor" }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("circle", { cx: xAt(normalized.length - 1), cy: yAt(last.planner), r: 2.6, className: "dshOrchChartPointPlanner" }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("circle", { cx: xAt(normalized.length - 1), cy: yAt(last.executor), r: 2.6, className: "dshOrchChartPointExecutor" }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("text", { x: padL + 2, y: padT + 9, className: "dshOrchChartTick", children: fmtCompact(maxVal) }),
+							startClock && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("text", { x: padL, y: H - 2, className: "dshOrchChartTick", children: startClock }),
+							endClock && endClock !== startClock && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("text", { x: W - padR, y: H - 2, textAnchor: "end", className: "dshOrchChartTick", children: endClock })
+						]
+					})
+				]
+			});
+		}
+		function OrchPoolEditor({ role, state, availableItems, activeId, disabled, expanded, onToggle, onSave, onReset, t }) {
+			const poolState = state.pools?.[role] ?? { entries: [], scope: "global" };
+			const globalEntries = state.globalPools?.[role] ?? [];
+			const healthMap = state.routeHealth?.[role] ?? {};
+			const failover = state.failover?.[role] ?? null;
+			const [editScope, setEditScope] = (0, react.useState)(poolState.scope);
+			const [adding, setAdding] = (0, react.useState)(false);
+			const [addQuery, setAddQuery] = (0, react.useState)("");
+			(0, react.useEffect)(() => {
+				setEditScope(poolState.scope);
+			}, [poolState.scope]);
+			const entries = editScope === "global" ? globalEntries : poolState.scope === "session" ? poolState.entries : globalEntries;
+			const labelOf = (id) => availableItems.find((item) => item.id === id)?.label ?? executorRoute(id).model ?? id;
+			const now = Date.now();
+			const healthBadge = (id) => {
+				const h = healthMap[id];
+				if (!h) return null;
+				if (h.status === "blocked") return { text: t("orchPoolHealthBlocked"), tone: "error" };
+				if (h.status === "disabled") return { text: t("orchPoolHealthDisabled"), tone: "error" };
+				if (h.status === "cooldown" && h.until > now) return { text: t("orchPoolHealthCooldown"), tone: "warn" };
+				return null;
+			};
+			const hasIssues = Boolean(failover) || Object.keys(healthMap).some((id) => healthBadge(id) !== null);
+			const countText = poolState.entries.length ? fill(t("orchPoolCount"), { n: poolState.entries.length }) : t("orchPoolEmpty");
+			const summaryValue = `${countText}${hasIssues ? " ⚠" : ""}`;
+			const candidatesToAdd = availableItems.filter((item) => !entries.some((e) => e.id === item.id));
+			const q = addQuery.trim().toLowerCase();
+			const filteredAdd = q ? candidatesToAdd.filter((it) => `${it.label} ${it.providerName ?? ""} ${it.id}`.toLowerCase().includes(q)) : candidatesToAdd;
+			const move = (index, delta) => {
+				const target = index + delta;
+				if (target < 0 || target >= entries.length) return;
+				const next = [...entries];
+				const [moved] = next.splice(index, 1);
+				next.splice(target, 0, moved);
+				onSave(role, editScope, next);
+			};
+			const remove = (index) => {
+				const next = entries.filter((_, i) => i !== index);
+				onSave(role, editScope, next);
+			};
+			const append = (id) => {
+				const next = [...entries, { id }];
+				setAdding(false);
+				setAddQuery("");
+				onSave(role, editScope, next);
+			};
+			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+				className: "dshOrchSeatGroup",
+				children: [
+					/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+						type: "button",
+						className: "dshOrchSeatRow",
+						disabled,
+						"aria-expanded": expanded,
+						"data-active": expanded ? "" : void 0,
+						onClick: onToggle,
+						children: [
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: "dshOrchSeatRowLabel", children: role === "planner" ? t("orchPlannerPool") : t("orchExecutorPool") }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: "dshOrchSeatRowValue", children: summaryValue }),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: "dshOrchSeatRowArrow", "aria-hidden": "true", children: expanded ? "▴" : "▾" })
+						]
+					}),
+					expanded && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+						className: "dshOrchPoolBody",
+						children: [
+							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+								className: "dshOrchPoolScopeRow",
+								children: [
+									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: "dshOrchPoolChip",
+										"data-active": editScope === "global" ? "" : void 0,
+										disabled,
+										onClick: () => setEditScope("global"),
+										children: t("orchPoolGlobal")
+									}),
+									/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: "dshOrchPoolChip",
+										"data-active": editScope === "session" ? "" : void 0,
+										disabled,
+										onClick: () => setEditScope("session"),
+										children: t("orchPoolSession")
+									}),
+									poolState.scope === "session" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: "dshOrchPoolChip",
+										disabled,
+										onClick: () => onSave(role, "session", null),
+										children: t("orchPoolUseGlobal")
+									})
+								]
+							}),
+							failover && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+								className: "dshOrchPoolBanner",
+								children: failover.to ? fill(t("orchPoolFailoverNote"), {
+									from: labelOf(failover.from),
+									to: labelOf(failover.to),
+									reason: failover.failureKind ?? "error"
+								}) : fill(t("orchPoolExhaustedNote"), { reason: failover.failureKind ?? "pool_exhausted" })
+							}),
+							entries.map((entry, idx) => {
+								const badge = healthBadge(entry.id);
+								const isCurrent = entry.id === activeId;
+								return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+									className: "dshOrchPoolItem",
+									children: [
+										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: "dshOrchPoolIndex", children: `${idx + 1}.` }),
+										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: "dshOrchPoolName", title: entry.id, children: labelOf(entry.id) }),
+										isCurrent && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: "dshOrchPoolTag", "data-tone": "ok", children: t("orchPoolActiveTag") }),
+										badge && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: "dshOrchPoolTag", "data-tone": badge.tone, children: badge.text }),
+										/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+											className: "dshOrchPoolBtns",
+											children: [
+												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", { type: "button", className: "dshOrchPoolMiniBtn", disabled: disabled || idx === 0, title: t("orchPoolMoveUp"), onClick: () => move(idx, -1), children: "↑" }),
+												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", { type: "button", className: "dshOrchPoolMiniBtn", disabled: disabled || idx === entries.length - 1, title: t("orchPoolMoveDown"), onClick: () => move(idx, 1), children: "↓" }),
+												/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", { type: "button", className: "dshOrchPoolMiniBtn", disabled, title: t("orchPoolRemove"), onClick: () => remove(idx), children: "×" })
+											]
+										})
+									]
+								}, entry.id);
+							}),
+							/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+								className: "dshOrchPoolFooter",
+								children: [
+									candidatesToAdd.length > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: "dshOrchPoolChip",
+										disabled,
+										onClick: () => {
+											setAdding((v) => !v);
+											setAddQuery("");
+										},
+										children: t("orchPoolAdd")
+									}),
+									hasIssues && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+										type: "button",
+										className: "dshOrchPoolChip",
+										disabled,
+										onClick: () => onReset(role, { restorePrimary: true }),
+										children: t("orchPoolRestore")
+									})
+								]
+							}),
+							adding && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+								className: "dshOrchSeatOptions",
+								children: [
+									candidatesToAdd.length > 6 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
+										className: "dshOrchSeatSearch",
+										type: "search",
+										value: addQuery,
+										onChange: (e) => setAddQuery(e.target.value),
+										placeholder: t("modelSearch")
+									}),
+									filteredAdd.map((item) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+										type: "button",
+										className: "dshOrchSeatOption",
+										disabled,
+										onClick: () => append(item.id),
+										children: [
+											/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: "dshOrchSeatOptionName", children: item.label }),
+											item.providerName && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { className: "dshOrchSeatOptionMeta", children: item.providerName })
+										]
+									}, item.id))
+								]
+							})
+						]
+					})
+				]
+			});
 		}
 		//#endregion
 		//#region src/client/orch-model-capsule.jsx
@@ -920,6 +1420,10 @@ window.__ModuleLoader__.load({
 					}), "orchSettingFailed")) setExpanded(null);
 					return;
 				}
+				if (row.id === "planner-speed") {
+					if (recordVerdict(await store.configure("planner", planner.route, "speedMode", item.id), "orchSettingFailed")) setExpanded(null);
+					return;
+				}
 				if (row.id === "executor-model") {
 					const res = await store.select(item.id);
 					if (res === "reset-required" || res === "reconfirm") setPendingReset({
@@ -931,8 +1435,30 @@ window.__ModuleLoader__.load({
 				}
 				if (row.id === "executor-effort") {
 					if (recordVerdict(await store.configure("executor", executor.route, "reasoningEffort", item.id), "orchSettingFailed")) setExpanded(null);
+					return;
+				}
+				if (row.id === "executor-speed") {
+					if (recordVerdict(await store.configure("executor", executor.route, "speedMode", item.id), "orchSettingFailed")) setExpanded(null);
 				}
 			}
+			async function savePool(role, scope, entries) {
+				setSaveError(null);
+				recordVerdict(await store.savePool(role, scope, entries), "orchSettingFailed");
+			}
+			async function resetPool(role, options) {
+				setSaveError(null);
+				recordVerdict(await store.resetPoolHealth(role, options), "orchSettingFailed");
+			}
+			async function switchPolicy(mode) {
+				setSaveError(null);
+				recordVerdict(await store.setPolicy(mode, "session"), "orchSettingFailed");
+			}
+			const plannerPoolItems = rows.find((r) => r.id === "planner-model")?.items ?? [];
+			const executorPoolItems = rows.find((r) => r.id === "executor-model")?.items ?? [];
+			const rawTotalOf = (u) => {
+				if (!u || !(u.reported > 0)) return 0;
+				return (u.uncachedInput ?? 0) + (u.output ?? 0) + (u.cacheSamples > 0 ? u.cacheRead ?? 0 : 0) + (u.writeSamples > 0 ? u.cacheWrite ?? 0 : 0);
+			};
 			async function confirmReset() {
 				if (!pendingReset) return;
 				const target = pendingReset;
@@ -1044,25 +1570,137 @@ window.__ModuleLoader__.load({
 								})]
 							})]
 						}),
+						ready && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchPoolEditor, {
+							role: "planner",
+							state,
+							availableItems: plannerPoolItems,
+							activeId: planner?.id ?? null,
+							disabled: Boolean(planner?.busy),
+							expanded: expanded === "pool-planner",
+							onToggle: () => {
+								setExpanded(expanded === "pool-planner" ? null : "pool-planner");
+								setQuery("");
+								setPendingReset(null);
+							},
+							onSave: savePool,
+							onReset: resetPool,
+							t: tr
+						}),
+						ready && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchPoolEditor, {
+							role: "executor",
+							state,
+							availableItems: executorPoolItems,
+							activeId: executor?.id ?? null,
+							disabled: state.saving === true,
+							expanded: expanded === "pool-executor",
+							onToggle: () => {
+								setExpanded(expanded === "pool-executor" ? null : "pool-executor");
+								setQuery("");
+								setPendingReset(null);
+							},
+							onSave: savePool,
+							onReset: resetPool,
+							t: tr
+						}),
+						ready && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+							className: "dshOrchSeatGroup",
+							role: "group",
+							"aria-label": tr("orchPolicyTitle"),
+							title: tr("orchPolicyHint"),
+							children: [
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+									className: "dshOrchSeatGroupLabel",
+									children: tr("orchPolicyTitle")
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+									style: { display: "flex", gap: "6px", flexWrap: "wrap", padding: "2px 0 4px" },
+									children: [["readonly", "orchPolicyReadonly"], ["full", "orchPolicyFull"]].map(([mode, labelKey]) => {
+										const active = (state.plannerPolicy?.mode ?? "readonly") === mode;
+										return /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
+											type: "button",
+											disabled: state.saving === true,
+											onClick: () => { if (!active) void switchPolicy(mode); },
+											style: {
+												fontSize: "11px",
+												padding: "3px 8px",
+												borderRadius: "6px",
+												cursor: active ? "default" : "pointer",
+												border: active ? "1px solid var(--dsh-accent, #3b82f6)" : "1px solid var(--dsh-border, rgba(128,128,128,0.28))",
+												background: active ? "var(--dsh-accent-subtle, rgba(59,130,246,0.14))" : "transparent",
+												color: active ? "var(--dsh-accent, #3b82f6)" : "inherit",
+												fontWeight: active ? 600 : 400
+											},
+											children: tr(labelKey)
+										}, mode);
+									})
+								})
+							]
+						}),
 						ready && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 							className: "dshOrchSeatGroup",
 							role: "group",
 							"aria-label": tr("orchUsageTitle"),
-							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-								className: "dshOrchSeatGroupLabel",
-								children: tr("orchUsageTitle")
-							}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-								className: "dshOrchSeatGroupLabel",
-								title: tr("orchUsageHint"),
-								children: [["planner", "orchPlanner"], ["executor", "orchExecutor"]].map(([role, labelKey]) => {
-									const { cache, total } = orchUsageReading(state.usage?.[role]);
-									return /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", { children: fill(tr("orchUsageCompact"), {
-										role: tr(labelKey),
-										cache,
-										total
-									}) }, role);
-								})
-							})]
+							children: [
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+									className: "dshOrchSeatGroupLabel",
+									children: tr("orchUsageTitle")
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchTokenChart, {
+									series: state.usageSeries,
+									plannerTotal: rawTotalOf(state.usage?.planner),
+									executorTotal: rawTotalOf(state.usage?.executor),
+									t: tr
+								}),
+								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
+									className: "dshOrchUsageMeta",
+									title: tr("orchUsageHint"),
+									children: [["planner", "orchPlanner"], ["executor", "orchExecutor"]].map(([role, labelKey]) => {
+										const { cache, total } = orchUsageReading(state.usage?.[role]);
+										return /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", { children: fill(tr("orchUsageCompact"), {
+											role: tr(labelKey),
+											cache,
+											total
+										}) }, role);
+									})
+								}),
+								(() => {
+									const stats = state.toolStats ?? EMPTY.toolStats;
+									const writeWarn = stats.plannerWrite > 0;
+									return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
+										style: {
+											fontSize: "11px",
+											lineHeight: 1.45,
+											opacity: 0.9,
+											paddingTop: "4px",
+											borderTop: "1px dashed var(--dsh-border, rgba(128,128,128,0.22))",
+											display: "flex",
+											flexWrap: "wrap",
+											gap: "4px 8px"
+										},
+										children: [
+											/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+												children: [
+													tr("orchDivisionDirect"),
+													"：",
+													tr("orchDivisionRead"),
+													" ",
+													stats.plannerRead,
+													" · ",
+													/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
+														style: writeWarn ? { color: "var(--dsh-warning, #d97706)", fontWeight: 600 } : void 0,
+														children: [tr("orchDivisionWrite"), " ", stats.plannerWrite]
+													}),
+													stats.plannerBlocked > 0 ? ` · ${tr("orchDivisionBlocked")} ${stats.plannerBlocked}` : ""
+												]
+											}),
+											/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { style: { opacity: 0.45 }, children: "|" }),
+											/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+												children: `${tr("orchDivisionDelegated")}：${stats.delegations}（${tr("orchDivisionExecTools")} ${stats.executorTools}）`
+											})
+										]
+									});
+								})()
+							]
 						}),
 						errorMessage && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
 							className: "dshOrchSeatError",
@@ -1715,6 +2353,50 @@ window.__ModuleLoader__.load({
 .dshOrchSeatError{padding:4px 8px;border-radius:8px;color:var(--dsw-alias-state-error-primary);font-size:12px}
 .dshOrchSeatConfirm{display:grid;gap:8px;padding:8px;border-radius:10px;background:var(--dsw-alias-bg-layer-1)}
 .dshOrchSeatConfirmActions{display:flex;justify-content:flex-end;gap:8px}
+.dshOrchPoolBody{display:grid;gap:6px;padding:4px 6px 6px}
+.dshOrchPoolScopeRow,.dshOrchPoolFooter{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.dshOrchPoolChip{
+  padding:2px 8px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);
+  background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px;cursor:pointer;
+}
+.dshOrchPoolChip:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dshOrchPoolChip[data-active]{background:var(--dsw-alias-interactive-bg-selected,var(--dsw-alias-interactive-bg-hover));color:var(--dsw-alias-label-primary);font-weight:600}
+.dshOrchPoolChip:disabled{opacity:.5;cursor:default}
+.dshOrchPoolBanner{padding:4px 8px;border-radius:8px;font-size:11px;line-height:1.4;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-state-error-primary)}
+.dshOrchPoolItem{display:flex;align-items:center;gap:6px;padding:4px 6px;border-radius:8px;background:var(--dsw-alias-bg-layer-1)}
+.dshOrchPoolIndex{flex:none;color:var(--dsw-alias-label-caption);font-size:11px;font-variant-numeric:tabular-nums;width:16px}
+.dshOrchPoolName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.dshOrchPoolTag{flex:none;padding:1px 5px;border-radius:6px;font-size:10px;line-height:1.4;font-weight:600}
+.dshOrchPoolTag[data-tone="ok"]{background:color-mix(in srgb,#10b981 16%,transparent);color:#10b981}
+.dshOrchPoolTag[data-tone="warn"]{background:color-mix(in srgb,#f59e0b 18%,transparent);color:#d97706}
+.dshOrchPoolTag[data-tone="error"]{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 16%,transparent);color:var(--dsw-alias-state-error-primary)}
+.dshOrchPoolBtns{display:flex;align-items:center;gap:2px;flex:none}
+.dshOrchPoolMiniBtn{
+  width:20px;height:20px;padding:0;border:none;border-radius:6px;background:transparent;
+  color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:1;cursor:pointer;
+}
+.dshOrchPoolMiniBtn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.dshOrchPoolMiniBtn:disabled{opacity:.35;cursor:default}
+.dshOrchChartBox{display:grid;gap:4px;padding:4px 8px}
+.dshOrchChartLegend{display:flex;flex-wrap:wrap;gap:6px 10px;font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.dshOrchChartLegendItem{display:inline-flex;align-items:center;gap:4px}
+.dshOrchChartDot{width:7px;height:7px;border-radius:999px;display:inline-block}
+.dshOrchDotTotal{background:var(--dsw-alias-label-tertiary,#94a3b8)}
+.dshOrchDotPlanner{background:#3b82f6}
+.dshOrchDotExecutor{background:#10b981}
+.dshOrchChartSvg{width:100%;height:84px;display:block;overflow:visible}
+.dshOrchChartGrid{stroke:var(--dsw-alias-border-l1);stroke-width:.75;stroke-dasharray:2 2}
+.dshOrchChartAxis{stroke:var(--dsw-alias-border-l2,var(--dsw-alias-border-l1));stroke-width:1}
+.dshOrchChartAreaPlanner{fill:color-mix(in srgb,#3b82f6 12%,transparent)}
+.dshOrchChartAreaExecutor{fill:color-mix(in srgb,#10b981 12%,transparent)}
+.dshOrchChartLineTotal{fill:none;stroke:var(--dsw-alias-label-tertiary,#94a3b8);stroke-width:1;stroke-dasharray:3 2}
+.dshOrchChartLinePlanner{fill:none;stroke:#3b82f6;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
+.dshOrchChartLineExecutor{fill:none;stroke:#10b981;stroke-width:1.75;stroke-linejoin:round;stroke-linecap:round}
+.dshOrchChartPointPlanner{fill:#3b82f6}
+.dshOrchChartPointExecutor{fill:#10b981}
+.dshOrchChartTick{fill:var(--dsw-alias-label-caption);font-size:9px;font-variant-numeric:tabular-nums}
+.dshOrchChartEmpty{padding:4px 8px;color:var(--dsw-alias-label-caption);font-size:11px}
+.dshOrchUsageMeta{padding:0 8px 2px;color:var(--dsw-alias-label-caption);font-size:11px;display:grid;gap:1px;font-variant-numeric:tabular-nums}
 
 /* Hide the native model seat only while our Orch seat is mounted. Relies on
    DSH's documented [data-slot] anchors in InputBar: [data-slot="conversation.input.right"]

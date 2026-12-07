@@ -470,6 +470,8 @@ export function registerOrchProvider({
     planner: {
       view: sessionId => planner.view(sessionId),
       select: (sessionId, patch, signal) => planner.select(sessionId, patch, signal),
+      streamCandidate: (sessionId, candidate, request) => planner.streamCandidate(sessionId, candidate, request),
+      syncRoute: (sessionId, patch) => planner.syncRoute(sessionId, patch),
     },
   }
   const disposeProvide = ctx.provide?.('orchExternalExecutors', service)

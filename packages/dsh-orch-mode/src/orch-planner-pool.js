@@ -1,0 +1,135 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
+import { buildCandidateQueue, classifyFailure, healthRecord } from './orch-failover.js'
+import { executorRoute } from './orch-executor.js'
+import { withSpeedModeIterable } from './orch-speed.js'
+
+const substantive = chunk => chunk?.type === 'tool-call-delta'
+  || (chunk?.type === 'block-start' && chunk.blockType === 'tool-call')
+  || (['text-delta', 'reasoning-delta'].includes(chunk?.type) && Boolean(chunk.text))
+  || (chunk?.type === 'block-end' && (chunk.block?.type === 'tool-call' || Boolean(chunk.block?.text)))
+
+/** One owner for native/ACP planner candidates. Never join partially committed answers. */
+export function createPlannerPool(ctx, host) {
+  const internal = new AsyncLocalStorage()
+  const service = name => ctx.get?.(name) ?? ctx[name]
+  async function* candidateStream(candidate, request, context) {
+    const route = executorRoute(candidate.id)
+    const entry = context.catalog.find(m => m.id === candidate.id)
+    if (!entry || !route.provider || !route.model || (entry.external && !(entry.roles ?? []).includes('planner'))) {
+      throw Object.assign(new Error('Planner route unavailable in catalog'), { code: 'UNAVAILABLE' })
+    }
+    const marked = { ...request, __orchPlannerManaged: true }
+    if (entry.external) {
+      const planner = host.externalPlannerService()
+      if (!planner?.streamCandidate) throw Object.assign(new Error('External planner pool streaming unavailable'), { code: 'UNAVAILABLE' })
+      yield* planner.streamCandidate(request.sessionId, { ...route, reasoningEffort: candidate.reasoningEffort }, marked)
+      return
+    }
+    // ALS must encompass iteration, not merely creation of the async generator.
+    const speedMode = Object.hasOwn(candidate, 'speedMode')
+      ? candidate.speedMode
+      : (context.db?.options?.('planner', route.provider, route.model)?.speedMode ?? null)
+    const iterator = await internal.run(true, async () => {
+      const llm = service('llm')
+      const prepared = await llm.prepareCall({ ...route, ...(candidate.reasoningEffort ? { reasoningEffort: candidate.reasoningEffort } : {}) }, request.signal)
+      return withSpeedModeIterable(route, speedMode, () => prepared.stream({ ...marked, ...prepared.config, __orchPlannerManaged: true }))[Symbol.asyncIterator]()
+    })
+    try {
+      while (true) {
+        const item = await internal.run(true, () => iterator.next())
+        if (item.done) return
+        yield item.value
+      }
+    } finally { await internal.run(true, () => iterator.return?.()) }
+  }
+  async function* run(request, context) {
+    context.catalog = await host.plannerCatalog()
+    const { db, session, agent, activeId, pool } = context
+    const queue = buildCandidateQueue({ activeId, pool, healthMap: db.routeHealth('planner') })
+    const attempts = queue.skipped.map(item => ({ id: item.id, skipped: true, reason: item.reason }))
+    let lastFailure
+    const sync = async (candidate, failure, preselected = false) => {
+      request.signal.throwIfAborted()
+      await host.syncPlanner(session, agent, candidate, context.catalog)
+      if (candidate.id !== activeId) {
+        db.setFailover('planner', { from: activeId, to: candidate.id, reason: failure?.message ?? lastFailure?.message ?? 'Active planner unavailable',
+          failureKind: failure?.kind ?? lastFailure?.kind ?? 'unavailable', attempts: [...attempts], preselected, at: Date.now() })
+      }
+    }
+    for (let index = 0; index < queue.candidates.length; index++) {
+      request.signal.throwIfAborted()
+      const candidate = queue.candidates[index]
+      let committed = false, finish = false, failed = false, buffer = [], usage
+      const fail = async raw => {
+        if (request.signal.aborted) return false
+        const failure = classifyFailure(raw)
+        attempts.push({ id: candidate.id, failureKind: failure.kind, code: failure.code, reason: failure.message })
+        lastFailure = failure
+        if (!failure.failoverEligible) return false
+        db.setRouteHealth('planner', candidate.id, healthRecord(failure, db.routeHealth('planner')[candidate.id]))
+        if (committed) {
+          // Preselect for the next step only; this stream must retain its original outcome.
+          const next = buildCandidateQueue({ pool, healthMap: db.routeHealth('planner') }).candidates.find(e => e.id !== candidate.id)
+          if (next) { try { await sync(next, failure, true) } catch { /* do not mask the original failure */ } }
+        } else if (usage) {
+          // This candidate's chunks never reached the DSH meter. Account for the attempt separately.
+          host.recordPlannerAux(session, { requestId: randomUUID(), usage, operation: 'pool-attempt', outcome: 'error' })
+        }
+        return true
+      }
+      try {
+        for await (const chunk of candidateStream(candidate, request, context)) {
+          request.signal.throwIfAborted()
+          if (chunk.type === 'usage') usage = chunk.usage
+          const badFinish = chunk.type === 'finish' && (chunk.reason?.kind === 'error' || chunk.reason?.failure)
+          if (badFinish) {
+            finish = true
+            const eligible = await fail(chunk.reason?.failure ?? { message: 'Planner returned an error', failureKind: 'unknown' })
+            if (!committed && eligible) { failed = true; break }
+            for (const pending of buffer) yield pending
+            buffer = []
+            yield chunk
+            return
+          }
+          if (substantive(chunk)) committed = true
+          if (committed) {
+            for (const pending of buffer) yield pending
+            buffer = []
+            yield chunk
+          } else buffer.push(chunk)
+          if (chunk.type === 'finish') {
+            finish = true
+            if (chunk.reason?.kind !== 'aborted') await sync(candidate)
+          }
+        }
+        if (failed) continue
+        if (!finish) throw Object.assign(new Error('Planner stream ended without finish'), { code: 'STREAM_CLOSED' })
+        for (const pending of buffer) yield pending
+        return
+      } catch (error) {
+        if (request.signal.aborted) throw error
+        const eligible = await fail(error)
+        if (committed || !eligible) throw error
+      }
+    }
+    db.setFailover('planner', { from: activeId, to: null, failureKind: 'pool_exhausted', attempts, at: Date.now() })
+    yield { type: 'finish', reason: { kind: 'error', failure: { code: 'POOL_EXHAUSTED', failureKind: 'pool_exhausted',
+      message: `Planner pool exhausted: ${attempts.map(a => `${a.id}: ${a.reason}`).join('; ')}` } } }
+  }
+  return (request, next) => {
+    if (internal.getStore() || request?.__orchPlannerManaged) return next()
+    const gated = host.applyPlannerPolicy?.(request)
+    if (gated && gated !== request) {
+      request.tools = gated.tools
+      request.messages = gated.messages
+    }
+    const context = host.plannerContext(request)
+    if (context) return run(request, context)
+    const singleSpeed = host.plannerSpeedMode?.(request)
+    if (singleSpeed?.speedMode) {
+      return withSpeedModeIterable(singleSpeed.route, singleSpeed.speedMode, () => next())
+    }
+    return next()
+  }
+}

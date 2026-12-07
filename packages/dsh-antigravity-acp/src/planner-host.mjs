@@ -188,19 +188,26 @@ export function wirePlannerHost(ctx, {
     }
   }
 
+  const applyPlannerPolicy = request => {
+    const gated = service('dshOrchMode')?.applyPlannerPolicy?.(request)
+    return gated ?? request
+  }
+
   /**
    * The waterfall handler. Returns the ACP planner stream when the decision rule fires,
    * otherwise delegates untouched to `next()`.
    */
   const route = (request, next) => {
+    if (request?.__orchPlannerManaged || service('dshOrchMode')?.managesPlanner?.(request)) return next()
     if (!isEligible(request)) return next()
+    const effective = applyPlannerPolicy(request)
     const pinned = routes.get(request.sessionId)
     return runner.stream({
       role: 'planner',
       sessionId: request.sessionId,
-      messages: request.messages,
-      tools: request.tools,
-      system: request.system,
+      messages: effective.messages,
+      tools: effective.tools,
+      system: effective.system,
       signal: request.signal,
       ...(pinned.model ? { model: pinned.model } : {}),
       ...(pinned.reasoningEffort ? { reasoningEffort: pinned.reasoningEffort } : {}),
@@ -270,6 +277,19 @@ export function wirePlannerHost(ctx, {
     select,
     supports,
     isEligible,
+    streamCandidate(sessionId, candidate, request) {
+      const effective = applyPlannerPolicy(request)
+      return runner.stream({ role: 'planner', sessionId, messages: effective.messages, tools: effective.tools,
+        system: effective.system, signal: request.signal, model: candidate.model,
+        ...(candidate.reasoningEffort ? { reasoningEffort: candidate.reasoningEffort } : {}) })
+    },
+    async syncRoute(sessionId, patch) {
+      routes.set(sessionId, patch)
+      if (patch?.enabled === false) {
+        await runner?.disposeSession?.(sessionId)
+      }
+      return routes.get(sessionId)
+    },
     dispose() {
       offStream?.()
       offDisposed?.()

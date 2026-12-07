@@ -1,3 +1,5 @@
+import { normalizePool, validRole } from './orch-failover.js'
+import { normalizePolicyMode } from './orch-policy.js'
 // Orchestrator's private executor notebook and per-session state store.
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -52,6 +54,14 @@ export function usageSample(raw) {
   return s
 }
 
+export function sampleTotalTokens(sample) {
+  if (!sample || !(sample.reported > 0)) return 0
+  let total = (count(sample.uncachedInput) ? sample.uncachedInput : 0) + (count(sample.output) ? sample.output : 0)
+  if (sample.cacheSamples > 0 && count(sample.cacheRead)) total += sample.cacheRead
+  if (sample.writeSamples > 0 && count(sample.cacheWrite)) total += sample.cacheWrite
+  return total
+}
+
 export function addUsage(total, sample, sign = 1) {
   for (const k of Object.keys(newUsage())) if (k !== 'cacheRatio') total[k] += sign * (sample[k] ?? 0)
   total.cacheRatio = total.cacheDenominator > 0 ? total.cacheRead / total.cacheDenominator : null
@@ -68,20 +78,28 @@ export function openOrchStore(root, sessionId) {
   db.exec(`PRAGMA busy_timeout=3000;
     CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY, v TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS evidence(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, run TEXT, kind TEXT NOT NULL, text TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS meter(role TEXT NOT NULL, id TEXT NOT NULL, operation TEXT NOT NULL, sample TEXT NOT NULL, PRIMARY KEY(role,id));`)
+    CREATE TABLE IF NOT EXISTS meter(role TEXT NOT NULL, id TEXT NOT NULL, operation TEXT NOT NULL, sample TEXT NOT NULL, at INTEGER, PRIMARY KEY(role,id));`)
+  try { db.exec('ALTER TABLE meter ADD COLUMN at INTEGER') } catch {}
   const get = db.prepare('SELECT v FROM state WHERE k=?')
   const put = db.prepare('INSERT OR REPLACE INTO state(k,v) VALUES (?,?)')
   const read = k => { const row = get.get(k); return row ? JSON.parse(row.v) : null }
   const save = (k, v) => put.run(k, JSON.stringify(v))
   const revise = () => db.prepare("INSERT INTO state(k,v) VALUES('revision','1') ON CONFLICT(k) DO UPDATE SET v=CAST(v AS INTEGER)+1").run()
   const append = db.prepare('INSERT INTO evidence(at,run,kind,text) VALUES (?,?,?,?)')
-  const meter = db.prepare('INSERT OR IGNORE INTO meter(role,id,operation,sample) VALUES (?,?,?,?)')
-  let usageCache = null
+  const meter = db.prepare('INSERT OR IGNORE INTO meter(role,id,operation,sample,at) VALUES (?,?,?,?,?)')
+  let usageCache = null, seriesCache = null
   const recordUsage = (role, e) => {
     if (!['planner', 'executor'].includes(role) || !e.requestId) throw new Error('Invalid usage event identity')
     const sample = usageSample(e.usage)
-    const result = meter.run(role, e.requestId, e.operation ?? 'model', JSON.stringify(sample))
-    if (result.changes && usageCache) addUsage(usageCache[role], sample)
+    const at = Number.isSafeInteger(e.at) && e.at > 0 ? e.at : Date.now()
+    const result = meter.run(role, e.requestId, e.operation ?? 'model', JSON.stringify(sample), at)
+    if (result.changes) {
+      if (usageCache) addUsage(usageCache[role], sample)
+      if (seriesCache) {
+        const tokens = sampleTotalTokens(sample)
+        if (tokens > 0) seriesCache.push({ role, at, tokens, input: sample.uncachedInput, output: sample.output, cacheRead: sample.cacheRead, cacheWrite: sample.cacheWrite })
+      }
+    }
   }
   const totals = () => {
     if (!usageCache) {
@@ -90,7 +108,38 @@ export function openOrchStore(root, sessionId) {
     }
     return { planner: { ...usageCache.planner }, executor: { ...usageCache.executor } }
   }
+  const usageSeries = () => {
+    if (!seriesCache) {
+      seriesCache = []
+      for (const row of db.prepare('SELECT role, sample, at, rowid FROM meter ORDER BY coalesce(at, 0) ASC, rowid ASC').iterate()) {
+        const sample = JSON.parse(row.sample)
+        const tokens = sampleTotalTokens(sample)
+        if (tokens > 0) {
+          seriesCache.push({
+            role: row.role,
+            at: Number.isSafeInteger(row.at) && row.at > 0 ? row.at : 0,
+            tokens,
+            input: sample.uncachedInput,
+            output: sample.output,
+            cacheRead: sample.cacheRead,
+            cacheWrite: sample.cacheWrite,
+          })
+        }
+      }
+    }
+    return seriesCache.map(item => ({ ...item }))
+  }
   const genericKey = route => JSON.stringify(['executor-replay', route.provider, route.model])
+  const POLICY_OVERRIDE_KEY = 'planner-policy'
+  const STAT_FIELDS = Object.freeze(['plannerRead', 'plannerWrite', 'plannerBlocked', 'delegations', 'executorTools'])
+  const readStats = () => {
+    const raw = read('planner-stats')
+    const stats = { plannerRead: 0, plannerWrite: 0, plannerBlocked: 0, delegations: 0, executorTools: 0 }
+    if (raw && typeof raw === 'object') for (const key of STAT_FIELDS) {
+      if (Number.isSafeInteger(raw[key]) && raw[key] > 0) stats[key] = raw[key]
+    }
+    return stats
+  }
   const transaction = action => {
     db.exec('BEGIN IMMEDIATE')
     try { const result = action(); db.exec('COMMIT'); return result }
@@ -147,6 +196,33 @@ export function openOrchStore(root, sessionId) {
   }
   return {
     close: () => db.close(),
+    pool(role) { if (!validRole(role)) throw new TypeError('Invalid role'); return read(`pool:${role}`) },
+    setPool(role, entries) {
+      if (!validRole(role) || (entries !== null && !Array.isArray(entries))) throw new TypeError('Invalid pool')
+      if (entries === null) remove.run(`pool:${role}`); else save(`pool:${role}`, normalizePool(entries))
+    },
+    routeHealth(role) { if (!validRole(role)) throw new TypeError('Invalid role'); return read(`health:${role}`) ?? {} },
+    setRouteHealth(role, id, record) {
+      if (!validRole(role) || typeof id !== 'string' || !id) throw new TypeError('Invalid health identity')
+      const health = read(`health:${role}`) ?? {}
+      if (record === null) delete health[id]; else Object.defineProperty(health, id, { value: record, enumerable: true, configurable: true, writable: true })
+      save(`health:${role}`, health)
+    },
+    clearRouteHealth(role, id) {
+      if (!validRole(role)) throw new TypeError('Invalid role')
+      if (id === undefined) remove.run(`health:${role}`)
+      else { const health = read(`health:${role}`) ?? {}; delete health[id]; save(`health:${role}`, health) }
+    },
+    failover(role) { if (!validRole(role)) throw new TypeError('Invalid role'); return read(`failover:${role}`) },
+    setFailover(role, record) {
+      if (!validRole(role)) throw new TypeError('Invalid role')
+      if (record === null) remove.run(`failover:${role}`); else save(`failover:${role}`, record)
+    },
+    routeEpoch: route => read(JSON.stringify(['route-epoch', route.provider, route.model])) ?? 0,
+    bumpRouteEpoch(route) {
+      const key = JSON.stringify(['route-epoch', route.provider, route.model])
+      const epoch = (read(key) ?? 0) + 1; save(key, epoch); return epoch
+    },
     selection: () => read('executor'),
     readGeneric: route => read(genericKey(route)),
     executionHistory, executionRecovery,
@@ -162,7 +238,24 @@ export function openOrchStore(root, sessionId) {
     revision: () => read('revision') ?? 0,
     options(role, provider, model) {
       const key = field => JSON.stringify(['model-options', role, provider, model, field])
-      return { reasoningEffort: read(key('reasoningEffort')) }
+      return { reasoningEffort: read(key('reasoningEffort')), speedMode: read(key('speedMode')) }
+    },
+    plannerPolicyOverride() {
+      return normalizePolicyMode(read(POLICY_OVERRIDE_KEY)) ?? null
+    },
+    setPlannerPolicyOverride(mode) {
+      const normalized = normalizePolicyMode(mode)
+      if (normalized === undefined) throw new TypeError('Expected readonly, full, or null')
+      if (normalized === null) remove.run(POLICY_OVERRIDE_KEY)
+      else save(POLICY_OVERRIDE_KEY, normalized)
+    },
+    plannerStats: () => readStats(),
+    bumpPlannerStat(field, delta = 1) {
+      if (!STAT_FIELDS.includes(field) || !Number.isSafeInteger(delta) || delta <= 0) throw new TypeError('Invalid planner stat')
+      const stats = readStats()
+      stats[field] += delta
+      save('planner-stats', stats)
+      return stats[field]
     },
     setOption(role, provider, model, field, value) {
       const key = JSON.stringify(['model-options', role, provider, model, field])
@@ -197,6 +290,7 @@ export function openOrchStore(root, sessionId) {
     },
     recordUsage,
     totals,
+    usageSeries,
     recallRange({ start, end, limit, width }) {
       return db.prepare('SELECT id, at, run, kind, text FROM evidence WHERE id BETWEEN ? AND ? ORDER BY id ASC LIMIT ?')
         .all(start, end, limit).map(r => ({ ref: `x:${r.id}`, role: 'executor', kind: r.kind, at: r.at, runId: r.run, offset: 0, length: r.text.length, text: r.text.slice(0, width) }))

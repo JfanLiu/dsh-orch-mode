@@ -1,3 +1,4 @@
+import { buildCandidateQueue, classifyFailure, createPoolDefaults, healthRecord, normalizePool, validRole } from './orch-failover.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { appendExternalExecutors, externalOperatorAdmitted, runExternalExecutor } from './orch-external.js'
@@ -6,7 +7,9 @@ import { prepareAsyncToolContext } from './orch-async-tools.js'
 import { operatorBox } from './orch-exec-tools.js'
 import { addUsage, openOrchStore } from './orch-store.js'
 import { createExecutorCatalog, executorId, executorRoute } from './orch-executor.js'
-import { createPlannerMeter, humanDelta, ORCH_PRESET, searchBoth } from './orch-memory.js'
+import { buildUsageSeries, createPlannerMeter, humanDelta, ORCH_PRESET, searchBoth } from './orch-memory.js'
+import { normalizeSpeedMode, speedModesForRoute } from './orch-speed.js'
+import { appendPolicyNotice, createPolicyDefaults, filterPlannerTools, normalizePolicyMode } from './orch-policy.js'
 
 const fault = (code, message) => Object.assign(new Error(message), { code })
 export const OPERATORS = Object.freeze(['read', 'glob', 'grep', 'edit', 'write', 'bash', 'pwsh'])
@@ -16,6 +19,8 @@ export const OPERATORS = Object.freeze(['read', 'glob', 'grep', 'edit', 'write',
  * `orchExternalExecutors` provider without plugin-specific hardcoding.
  */
 export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
+  const defaults = createPoolDefaults(root)
+  const policyDefaults = createPolicyDefaults(root)
   const stores = new Map(), sessionsBusy = new Map(), plannerRunning = new WeakSet(), detachedTasks = new Map()
   const meter = createPlannerMeter(), execution = new AsyncLocalStorage()
   const service = ctx.get?.('llm')
@@ -93,18 +98,23 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
 
   const controlsFor = (db, role, route, list) => {
     const { provider, model } = route
-    if (!provider || !model) return { provider: null, model: null, efforts: [], effortNames: {}, reasoningEffort: null, defaultEffort: null }
+    if (!provider || !model) return { provider: null, model: null, efforts: [], effortNames: {}, reasoningEffort: null, defaultEffort: null, speedModes: [], speedMode: null }
     const entry = list?.find(m => m.id === executorId(provider, model))
     const reasoning = entry?.external ? entry.reasoning : capability(route)?.reasoning
     const levels = Array.isArray(reasoning?.efforts) ? reasoning.efforts.filter(level => typeof level?.id === 'string') : []
     const efforts = [...new Set(levels.map(level => level.id))]
     const effortNames = Object.fromEntries(efforts.map(id => [id, levels.find(level => level.id === id)?.name || id]))
-    const saved = role === 'executor' ? db.options(role, provider, model).reasoningEffort : (route.reasoningEffort ?? null)
+    const savedOptions = db.options(role, provider, model)
+    const saved = role === 'executor' ? savedOptions.reasoningEffort : (route.reasoningEffort ?? null)
     const defaultEffort = typeof reasoning?.defaultEffort === 'string' && efforts.includes(reasoning.defaultEffort) ? reasoning.defaultEffort : null
+    const speedModes = speedModesForRoute(provider, model, entry?.external === true)
+    const savedSpeed = normalizeSpeedMode(savedOptions.speedMode)
     return {
       provider, model, efforts, effortNames,
       reasoningEffort: saved && efforts.includes(saved) ? saved : null,
       defaultEffort,
+      speedModes,
+      speedMode: savedSpeed && speedModes.includes(savedSpeed) ? savedSpeed : null,
     }
   }
 
@@ -143,6 +153,68 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     }
   }
 
+  const effectivePool = (db, role) => ({ entries: db.pool(role) ?? defaults.read()[role], scope: db.pool(role) === null ? 'global' : 'session' })
+  const plannerPolicy = session => {
+    const defaultMode = policyDefaults.read().plannerTools
+    if (!attached(session)) return { mode: defaultMode, scope: 'global', defaultMode, sessionMode: null }
+    const sessionMode = storeFor(session).plannerPolicyOverride()
+    return {
+      mode: sessionMode ?? defaultMode,
+      scope: sessionMode ? 'session' : 'global',
+      defaultMode,
+      sessionMode,
+    }
+  }
+  const plannerPolicyForRequest = request => {
+    if (request?.purpose !== undefined || !request?.sessionId) return null
+    const session = ctx.get?.('sessions')?.get(request.sessionId)
+    if (!attached(session) || session.header?.parentSession) return null
+    return plannerPolicy(session)
+  }
+  const applyPlannerPolicy = request => {
+    const policy = plannerPolicyForRequest(request)
+    if (policy?.mode !== 'readonly') return request
+    const filtered = Array.isArray(request.tools) ? filterPlannerTools(request.tools).tools : request.tools
+    const messages = Array.isArray(request.messages) ? appendPolicyNotice(request.messages) : request.messages
+    return { ...request, tools: filtered, messages }
+  }
+  const recordPlannerStat = (session, field, delta = 1) => {
+    if (!attached(session)) return 0
+    return storeFor(session).bumpPlannerStat(field, delta)
+  }
+  const plannerContext = request => {
+    if (request?.purpose !== undefined || !request?.sessionId || !request.signal || !Array.isArray(request.toolHistory?.tools) || !Array.isArray(request.toolHistory?.updates)) return null
+    const session = ctx.get?.('sessions')?.get(request.sessionId), agent = ctx.get?.('agents')?.get(request.sessionId)
+    if (!attached(session) || !agent || agent.id !== session.id || session.header?.parentSession) return null
+    const db = storeFor(session), pool = effectivePool(db, 'planner').entries
+    if (!pool.length) return null
+    const external = roleService()?.planner?.view?.(session.id)
+    const route = external?.enabled && external.model ? { provider: catalog().find(m => m.external && m.model === external.model)?.provider, model: external.model } : plannerRouteOf(session, agent)
+    return { session, agent, db, pool, activeId: route.provider && route.model ? executorId(route.provider, route.model) : null, catalog: catalog() }
+  }
+  const plannerSpeedMode = request => {
+    if (request?.purpose !== undefined || !request?.sessionId || !request?.provider || !request?.model) return null
+    const session = ctx.get?.('sessions')?.get(request.sessionId)
+    if (!attached(session) || session.header?.parentSession) return null
+    const speedModes = speedModesForRoute(request.provider, request.model, false)
+    if (!speedModes.length) return null
+    const saved = normalizeSpeedMode(storeFor(session).options('planner', request.provider, request.model).speedMode)
+    return saved && speedModes.includes(saved) ? { route: { provider: request.provider, model: request.model }, speedMode: saved } : null
+  }
+  async function syncPlanner(session, agent, candidate, list = catalog()) {
+    const route = executorRoute(candidate.id), external = list.find(m => m.id === candidate.id && m.external)
+    const planner = roleService()?.planner
+    const effort = candidate.reasoningEffort
+    if (external) {
+      if (typeof planner?.syncRoute !== 'function') throw fault('unavailable', 'External planner does not support pool routing')
+      await planner.syncRoute(session.id, { enabled: true, model: route.model, ...(effort ? { reasoningEffort: effort } : {}) })
+    } else {
+      if (typeof agent?.model?.select !== 'function') throw fault('unavailable', 'Native planner selection is unavailable')
+      await planner?.syncRoute?.(session.id, { enabled: false })
+      agent.model.select({ ...route, ...(effort ? { reasoningEffort: effort } : {}) })
+    }
+  }
+
   const state = (session, agent) => {
     const db = storeFor(session), list = catalog()
     const ext = roleService()
@@ -155,6 +227,10 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (executor.provider && executor.model && !list.some(m => m.id === picked && m.external)) resolveCapabilities(executor)
     return {
       enabled: true,
+      pools: { planner: effectivePool(db, 'planner'), executor: effectivePool(db, 'executor') },
+      globalPools: defaults.read(),
+      routeHealth: { planner: db.routeHealth('planner'), executor: db.routeHealth('executor') },
+      failover: { planner: db.failover('planner'), executor: db.failover('executor') },
       planner,
       plannerRoute: externalPlanner(session, list),
       executor: picked,
@@ -176,6 +252,9 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       activities: activitiesOf(session.id),
       activeRole: sessionsBusy.has(session.id) ? 'executor' : plannerRunning.has(session) ? 'planner' : null,
       usage: { planner: addUsage(meter(session), aux.planner), executor: aux.executor },
+      usageSeries: buildUsageSeries(meter.series(session), db.usageSeries()),
+      plannerPolicy: plannerPolicy(session),
+      toolStats: db.plannerStats(),
     }
   }
 
@@ -204,7 +283,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       throw fault('orch-reset-stale', 'Execution memory changed since confirmation; review and confirm again')
     }
     if (model !== db.selection() || reset) db.select(model, reset, expectedRevision, to)
-    if (reset) stopWorkers(session.id, to)
+    db.clearRouteHealth('executor', model)
+    if (reset) { db.bumpRouteEpoch(to); stopWorkers(session.id, to) }
   }
 
   async function selectPlanner(session, agent, payload, signal) {
@@ -230,6 +310,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           ? 'The current turn is still running; stop it before switching the planner.'
           : 'External planner cannot plan this session right now.')
       }
+      storeFor(session).clearRouteHealth('planner', payload.model)
       return state(session, agent)
     }
     // Validate before clearing the external route, so a rejected native selection leaves it intact.
@@ -267,6 +348,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     }
     if (next) {
       agent.model.select(next)
+      db.clearRouteHealth('planner', executorId(next.provider, next.model))
       if (previousExecutor && !db.selection() && selection(db, list, session, agent) !== previousExecutor) {
         db.select(previousExecutor, false, undefined, executorRoute(previousExecutor))
       }
@@ -276,16 +358,45 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
 
   const configure = (session, agent, payload) => {
     const { role, provider, model } = payload, db = storeFor(session), list = catalog()
-    if (role !== 'executor') throw fault('invalid-input', 'Use planner selection for planner settings')
+    if (!validRole(role)) throw fault('invalid-input', 'Expected planner or executor role')
+    const hasEffort = Object.hasOwn(payload, 'reasoningEffort')
+    const hasSpeed = Object.hasOwn(payload, 'speedMode')
+    if (hasEffort === hasSpeed) {
+      throw fault('invalid-input', 'Change exactly one supported model option at a time')
+    }
+    if (role === 'planner') {
+      if (!hasSpeed) throw fault('invalid-input', 'Use planner selection for planner reasoning settings')
+      const extPlanner = externalPlanner(session, list)
+      const current = plannerRouteOf(session, agent)
+      if (extPlanner?.enabled || !model || model !== current.model || provider !== current.provider) {
+        throw fault('orch-options-stale', 'The selected model changed or is unavailable; reopen its settings')
+      }
+      if (sessionsBusy.has(session.id) || (agent?.status && agent.status !== 'idle')) {
+        throw fault('orch-busy', 'Wait for the current turn to finish')
+      }
+      const normalized = normalizeSpeedMode(payload.speedMode)
+      const allowed = controlsFor(db, 'planner', current, list).speedModes
+      if (normalized === undefined || !allowed.length || (normalized !== null && !allowed.includes(normalized))) {
+        throw fault('invalid-input', 'The selected model does not support this speed mode')
+      }
+      db.setOption('planner', provider, model, 'speedMode', normalized)
+      return state(session, agent)
+    }
     const picked = selection(db, list, session, agent), route = executorRoute(picked)
     if (!model || model !== route.model || provider !== route.provider || !list.some(m => m.id === picked)) {
       throw fault('orch-options-stale', 'The selected model changed or is unavailable; reopen its settings')
     }
     if (sessionsBusy.has(session.id)) throw fault('orch-busy', 'Wait for the current execution to finish')
-    if (!Object.hasOwn(payload, 'reasoningEffort') || Object.hasOwn(payload, 'speedMode')) {
-      throw fault('invalid-input', 'Change execution reasoning only when offered')
+    const controls = controlsFor(db, role, route, list)
+    if (hasSpeed) {
+      const normalized = normalizeSpeedMode(payload.speedMode)
+      if (normalized === undefined || !controls.speedModes.length || (normalized !== null && !controls.speedModes.includes(normalized))) {
+        throw fault('invalid-input', 'The selected model does not support this speed mode')
+      }
+      db.setOption(role, provider, model, 'speedMode', normalized)
+      return state(session, agent)
     }
-    const value = payload.reasoningEffort, allowed = controlsFor(db, role, route, list).efforts
+    const value = payload.reasoningEffort, allowed = controls.efforts
     if (!allowed.length || (value !== null && !allowed.includes(value))) {
       throw fault('invalid-input', 'The selected model does not support this option')
     }
@@ -321,7 +432,12 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
   }
 
   return {
-    state, select: selectExecutor, configure, attached,
+    state, select: selectExecutor, configure, attached, plannerContext, plannerSpeedMode,
+    plannerPolicy, plannerPolicyForRequest, applyPlannerPolicy, recordPlannerStat,
+    managesPlanner: request => Boolean(plannerContext(request)),
+    syncPlanner,
+    externalPlannerService: () => roleService()?.planner,
+    plannerCatalog: async () => { await directory.refresh(); return catalog() },
     invalidateCatalog() { directory.invalidate(); capabilities.clear() },
     allowedOperator: agent => execution.getStore() === agent,
     memory: (session, options) => searchBoth(requireSession(session), storeFor(session), options),
@@ -339,9 +455,47 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       }
       try {
         const session = ctx.get?.('sessions')?.get(id), agent = ctx.get?.('agents')?.get(id)
-        if (!['orch/state', 'orch/select', 'orch/configure'].includes(endpoint)) throw fault('invalid-input', 'Unknown Orchestrator action')
+        if (!['orch/state', 'orch/select', 'orch/configure', 'orch/pools', 'orch/policy'].includes(endpoint)) throw fault('invalid-input', 'Unknown Orchestrator action')
         if (endpoint === 'orch/state' && !attached(session)) return { ok: true, value: { enabled: false } }
         requireSession(session)
+        if (endpoint === 'orch/policy') {
+          const scope = payload.scope === 'global' ? 'global' : 'session'
+          const mode = normalizePolicyMode(payload.mode)
+          if (mode === undefined) throw fault('invalid-input', 'Expected readonly, full, or null')
+          if (scope === 'global') {
+            if (mode !== 'readonly' && mode !== 'full') throw fault('invalid-input', 'Global policy must be readonly or full')
+            policyDefaults.save(mode)
+          } else {
+            storeFor(session).setPlannerPolicyOverride(mode)
+          }
+          return { ok: true, value: state(session, agent) }
+        }
+        if (endpoint === 'orch/pools') {
+          const db = storeFor(session), role = payload.role
+          if (!validRole(role)) throw fault('invalid-input', 'Expected planner or executor role')
+          if (sessionsBusy.has(id) || (role === 'planner' && agent?.status && agent.status !== 'idle')) throw fault('orch-busy', 'Wait for this role to finish')
+          if (payload.action === 'save') {
+            if (!['global', 'session'].includes(payload.scope) || (payload.entries !== null && !Array.isArray(payload.entries))) throw fault('invalid-input', 'Expected scope and pool entries')
+            if (payload.scope === 'global') {
+              if (payload.entries === null) throw fault('invalid-input', 'Global pools must be arrays')
+              defaults.save(role, payload.entries)
+            } else db.setPool(role, payload.entries)
+          } else if (payload.action === 'reset-health') {
+            if (payload.id !== undefined && (typeof payload.id !== 'string' || !payload.id)) throw fault('invalid-input', 'Invalid route id')
+            db.clearRouteHealth(role, payload.id)
+            if (payload.restorePrimary === true) {
+              await directory.refresh()
+              signal?.throwIfAborted?.()
+              const primary = effectivePool(db, role).entries[0]
+              if (primary) {
+                db.clearRouteHealth(role, primary.id)
+                if (role === 'planner') await syncPlanner(session, agent, primary)
+                else selectExecutor(session, agent, primary.id)
+              }
+            }
+          } else throw fault('invalid-input', 'Unknown pool action')
+          return { ok: true, value: state(session, agent) }
+        }
         if (endpoint === 'orch/select' && payload.role !== 'planner' && catalog().some(m => m.id === payload.model)) void directory.refresh()
         else await directory.refresh(endpoint === 'orch/state' && payload.retryCatalog === true)
         signal?.throwIfAborted?.()
@@ -374,7 +528,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       if (sessionsBusy.has(session.id)) throw fault('orch-busy', 'An execution already owns this session')
       const list = catalog(), picked = selection(db, list, session, agent), route = executorRoute(picked), { provider, model } = route
       const chosen = list.find(m => m.id === picked)
-      if (!chosen) throw fault('unavailable', 'The selected execution model is unavailable; choose a route from the Orchestrator menu')
+      const hasPool = effectivePool(db, 'executor').entries.length > 0
+      if (!chosen && !hasPool) throw fault('unavailable', 'The selected execution model is unavailable; choose a route from the Orchestrator menu')
       const mode = args.mode, requestedAccess = (args.access == null || args.access === '') ? 'workspace' : args.access
       if (!['workspace', 'read-only'].includes(requestedAccess)) throw fault('invalid-input', 'Invalid execution access')
       const access = mode === 'consult' || mode === 'propose' ? 'read-only' : requestedAccess
@@ -400,7 +555,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       if (args.max_tool_calls != null) { if (!Number.isSafeInteger(args.max_tool_calls) || args.max_tool_calls < 0 || args.max_tool_calls > 200) throw fault('invalid-input', 'max_tool_calls must be an integer from 0 through 200'); limits.maxToolCalls = args.max_tool_calls }
       if (args.checkpoint_ms != null) { if (!Number.isSafeInteger(args.checkpoint_ms) || args.checkpoint_ms < 0 || args.checkpoint_ms > 900000) throw fault('invalid-input', 'checkpoint_ms must be an integer from 0 through 900000'); limits.checkpointMs = args.checkpoint_ms }
       if (args.timeout_ms != null) { if (!Number.isSafeInteger(args.timeout_ms) || args.timeout_ms < 10000 || args.timeout_ms > 900000) throw fault('invalid-input', 'timeout_ms must be an integer from 10000 through 900000'); limits.timeoutMs = args.timeout_ms }
-      if (allowedTools?.length) {
+      if (allowedTools?.length && !hasPool) {
         if (limits.maxToolCalls === 0) throw fault('invalid-input', 'A nonempty tools list requires a nonzero tool-call budget.')
         const box = operatorBox({ agent, toolContext, allowedTools, access, signal })
         const rejected = [...new Set(allowedTools)].flatMap(name => {
@@ -409,10 +564,10 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         })
         if (rejected.length) throw fault('invalid-input', `Requested tools unavailable: ${rejected.slice(0, 8).join(', ')}${rejected.length > 8 ? `, and ${rejected.length - 8} more` : ''}.`)
       }
-      if (!db.selection()) db.select(picked, false, undefined, route)
+      if (!db.selection() && picked) db.select(picked, false, undefined, route)
       const callId = String(toolContext.callId ?? '')
       const perform = async (execSignal, execToolContext) => {
-        const history = db.executionHistory(picked, route)
+        db.bumpPlannerStat('delegations', 1)
         const briefRef = db.record({ type: 'brief', text: `${mode} (${access}) — ${instruction}` })
         const activityRuns = runsOf(session.id)
         activityRuns.set(callId, { active: true, at: Date.now(), callId, events: [] })
@@ -420,6 +575,30 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         currentRun.set(session.id, callId)
         note(session.id, { kind: 'brief', text: args.instruction.slice(0, 240) })
         let latestRef = briefRef
+        const pool = effectivePool(db, 'executor').entries
+        const queue = pool.length ? buildCandidateQueue({ activeId: picked, pool, healthMap: db.routeHealth('executor') })
+          : { candidates: picked ? [{ id: picked }] : [], skipped: [] }
+        const attempts = queue.skipped.map(item => ({ id: item.id, skipped: true, reason: item.reason }))
+        let confirmedTools = 0, lastFailure = null
+        for (const candidate of queue.candidates) {
+          execSignal?.throwIfAborted?.()
+          const chosen = list.find(m => m.id === candidate.id), route = executorRoute(candidate.id)
+          const { provider, model } = route, pickedCandidate = candidate.id
+          if (!chosen || (chosen.external && !(chosen.roles ?? ['executor']).includes('executor'))) {
+            const failure = classifyFailure({ failureKind: 'unavailable', message: 'Route not in executor catalog' })
+            db.setRouteHealth('executor', candidate.id, healthRecord(failure, db.routeHealth('executor')[candidate.id]))
+            attempts.push({ id: candidate.id, failureKind: failure.kind, reason: failure.message }); lastFailure = failure
+            continue
+          }
+          if (allowedTools?.length) {
+            const box = operatorBox({ agent, toolContext: execToolContext, allowedTools, access, signal: execSignal })
+            const rejected = allowedTools.filter(name => (chosen.external && !externalOperatorAdmitted(name)) || box.denial(name))
+            if (rejected.length) { attempts.push({ id: candidate.id, skipped: true, reason: `Incompatible tools: ${rejected.join(', ')}` }); continue }
+          }
+          const history = db.executionHistory(candidate.id, route)
+          const candidateInstruction = confirmedTools > 0
+            ? `Continuation: previous candidates completed ${confirmedTools} confirmed tool calls. Inspect the transferred evidence (${latestRef}) and do not repeat completed changes.\n\n${instruction}` : instruction
+
         const notebook = {
           readExecution: () => db.readGeneric(route),
           saveExecution: state => db.saveGeneric(route, state),
@@ -436,22 +615,54 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
             return ref
           },
         }
-        const opts = db.options('executor', provider, model)
+        const opts = {
+          ...db.options('executor', provider, model),
+          ...(Object.hasOwn(candidate, 'reasoningEffort') ? { reasoningEffort: candidate.reasoningEffort } : {}),
+          ...(Object.hasOwn(candidate, 'speedMode') ? { speedMode: candidate.speedMode } : {}),
+        }
         const request = {
-          ctx: context, agent, model, provider, mode, instruction, history, limits, access,
+          ctx: context, agent, model, provider, mode, instruction: candidateInstruction, history, limits, access, routeEpoch: db.routeEpoch(route),
           onLimit: args.on_limit === 'stop' ? 'stop' : 'report',
           ...(opts.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
+          ...(opts.speedMode ? { speedMode: opts.speedMode } : {}),
           allowedTools, signal: execSignal, toolContext: execToolContext, store: notebook, context: last => humanDelta(session, last),
           ...(chosen.external && typeof db.executionRecovery === 'function' && /^x:\d+$/.test(briefRef) ? {
-            recoveryHistory: () => db.executionRecovery(picked, Number(briefRef.slice(2)) - 1),
+            recoveryHistory: () => db.executionRecovery(pickedCandidate, Number(briefRef.slice(2)) - 1),
           } : {}),
         }
-        const { text, reports, failureRef, limitReason, ...result } = await execution.run(agent, () => chosen.external ? runExternal(session.id, db, route, chosen, request) : runExecutor(request))
-        if (['completed', 'limited', 'proposed'].includes(result.status) && result.iterations > 0) db.markExecutionSeen(picked)
+        let raw
+        try { raw = await execution.run(agent, () => chosen.external ? runExternal(session.id, db, route, chosen, request) : runExecutor(request)) }
+        catch (error) {
+          if (execSignal?.aborted) throw error
+          raw = { status: 'error', text: error.message, failureKind: 'operator_uncertain', failureCode: error.code }
+        }
+        const { text, reports, failureRef, limitReason, ...result } = raw
+        if (Number.isSafeInteger(result.toolCalls) && result.toolCalls > 0) {
+          db.bumpPlannerStat('executorTools', result.toolCalls)
+        }
+        if (pool.length && result.status === 'error') {
+          const failure = classifyFailure(raw)
+          attempts.push({ id: candidate.id, failureKind: failure.kind, code: failure.code, reason: failure.message })
+          if (failure.failoverEligible && !execSignal?.aborted) {
+            db.setRouteHealth('executor', candidate.id, healthRecord(failure, db.routeHealth('executor')[candidate.id]))
+            confirmedTools += result.toolCalls ?? 0; lastFailure = failure
+            continue
+          }
+        }
+        let failover
+        if (['completed', 'limited', 'proposed'].includes(result.status)) {
+          if (result.iterations > 0) db.markExecutionSeen(candidate.id)
+          if (candidate.id !== picked) {
+            db.select(candidate.id, false, undefined, route)
+            failover = { from: picked, to: candidate.id, reason: lastFailure?.message ?? 'Active route unavailable', failureKind: lastFailure?.kind ?? 'unavailable', attempts: [...attempts, { id: candidate.id, status: result.status }] }
+            db.setFailover('executor', { ...failover, at: Date.now() })
+            note(session.id, { kind: 'failover', text: `${picked} → ${candidate.id}: ${failover.failureKind}` })
+          }
+        }
         const actions = new Map((activityRuns.get(callId)?.events ?? []).filter(event => event.kind === 'action').map(event => [event.callId, event]))
         const process = [...actions.values()].slice(-10).map(event => ({ action: event.label ?? event.tool ?? '', status: event.phase, ...(event.ref ? { ref: event.ref } : {}) }))
         return {
-          ...result, process,
+          ...result, process, ...(failover ? { failover } : {}),
           ...(reports === undefined ? {} : { reports }),
           text,
           evidence: failureRef ?? latestRef,
@@ -463,6 +674,14 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
             ...(limitReason ? { reason: limitReason } : {}),
           },
         }
+        }
+        const exhausted = { role: 'executor', status: 'error', failureKind: 'pool_exhausted', failureCode: 'POOL_EXHAUSTED',
+          text: `Executor pool exhausted: ${attempts.map(a => `${a.id}: ${a.reason ?? a.failureKind}`).join('; ')}`,
+          attempts, iterations: 0, toolCalls: confirmedTools, refs: [], evidence: latestRef, brief: briefRef }
+        db.record({ type: 'finish', ...exhausted })
+        note(session.id, { kind: 'finish', status: 'error', text: exhausted.text })
+        db.setFailover('executor', { from: picked, to: null, failureKind: 'pool_exhausted', attempts, at: Date.now() })
+        return exhausted
       }
       const controller = new AbortController(), bound = AbortSignal.any([signal, controller.signal].filter(Boolean))
       sessionsBusy.set(session.id, controller)

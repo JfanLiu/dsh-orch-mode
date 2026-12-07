@@ -1,3 +1,4 @@
+import { classifyFailure } from './orch-failover.js'
 /** Inline executor in the planner’s DSH session, with independent model history. */
 import { randomUUID } from 'node:crypto'
 import { BlockAssembler, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
@@ -22,7 +23,7 @@ const neverStarted = 'Not dispatched: the delegation did not start this operatio
 const uncertain = 'Dispatch was journaled without a confirmed result. It may have taken effect. Inspect the workspace before considering any repeat.'
 
 class Handoff extends Error {
-  constructor(status, text, retryable = false) { super(text); this.status = status; this.retryable = retryable }
+  constructor(status, text, retryable = false, failure = {}) { super(text); this.status = status; this.retryable = retryable; this.failure = failure }
 }
 
 const MODEL_RETRY_DELAYS_MS = [3000, 6000, 12000]
@@ -118,7 +119,7 @@ function operatorFailureText(call, body, label) {
 }
 
 export async function runOrchExecution({ ctx, agent, signal: callerSignal, model, mode = 'consult', instruction, limits = {},
-  context, history, store, onEvent, toolContext, allowedTools = null, access = 'workspace', onLimit = 'report', steer, reasoningEffort, provider }) {
+  context, history, store, onEvent, toolContext, allowedTools = null, access = 'workspace', onLimit = 'report', steer, reasoningEffort, speedMode = null, provider, routeEpoch = 0 }) {
   const sessionId = agent?.session?.id
   if (!sessionId || agent.id !== sessionId || !ctx || (toolContext && toolContext.agent !== agent)) throw new TypeError('Expected the exact planner Agent, Session and ToolRunContext.')
   if (!MODES.has(mode) || !['read-only', 'workspace'].includes(access) || typeof provider !== 'string' || !provider.trim()) throw new TypeError('Unsupported executor route, mode or access.')
@@ -176,7 +177,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
     boundary()
     const llm = serviceOf(ctx, 'llm')
     if (!llm?.resolveModelInfo || !llm.prepareCall) throw new Handoff('error', 'This DSH installation does not expose the execution route.')
-    const transport = await portableTransport(llm, provider, model, signal, reasoningEffort, maxTokens)
+    const transport = await portableTransport(llm, provider, model, signal, reasoningEffort, maxTokens, speedMode)
     maxTokens = transport.maxTokens
     const { stream } = transport
     const { bank, save } = await openPortableReplay(store, sessionId, provider, model)
@@ -185,7 +186,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
     boundary()
     await save()
     const operators = operatorBox({ agent, toolContext, allowedTools, access, signal })
-    const request = { provider, model, sessionId: `orchestrator:executor:${sessionId}`, signal }
+    const request = { provider, model, sessionId: `orchestrator:executor:${sessionId}:${encodeURIComponent(provider)}/${model}:e${routeEpoch}`, signal }
     const useTokenCompaction = isCodexOrGptRoute(provider, model)
     let forceCompact = false, overflowRecoveryUsed = false
     const startedAt = Date.now(), checkpointMs = count(limits.checkpointMs, 0, 0, 900_000)
@@ -286,7 +287,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
       }
       if (outcome === 'error') {
         const retryable = !invalid && (!terminal || transient(failure))
-        throw new Handoff('error', `The execution model did not complete the model request${providerCode(failure)}${providerDetail(failure)}. No partial operator call was executed.${retryable ? ' The planner may retry with the same execution memory.' : ''}`, retryable)
+        throw new Handoff('error', `The execution model did not complete the model request${providerCode(failure)}${providerDetail(failure)}. No partial operator call was executed.${retryable ? ' The planner may retry with the same execution memory.' : ''}`, retryable, { failureKind: classifyFailure(failure ?? { retryable }).kind, failureCode: failure?.code ?? 'MODEL_ERROR' })
       }
       if (outcome === 'aborted') throw new Handoff('aborted', 'The provider cancelled the execution request; no partial operator call ran.')
       overflowRecoveryUsed = false
@@ -401,7 +402,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
         }
         await save()
         if (unconfirmedLabel) {
-          throw new Handoff('error', `DSH did not confirm the outcome of ${unconfirmedLabel}; inspect it before retrying.`)
+          throw new Handoff('error', `DSH did not confirm the outcome of ${unconfirmedLabel}; inspect it before retrying.`, false, { failureKind: 'operator_uncertain', failureCode: 'OPERATOR_UNCERTAIN' })
         }
         boundary()
         if (earlyExit) {
@@ -416,11 +417,11 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
     return await wrapUp()
   } catch (error) {
     if (signal.aborted) return await finish(...interrupted())
-    if (error instanceof Handoff) return { ...await finish(error.status, error.message), ...(error.retryable ? { retryable: true } : {}) }
+    if (error instanceof Handoff) return { ...await finish(error.status, error.message, error.failure), ...(error.retryable ? { retryable: true } : {}) }
     if (error?.code === 'ORCH_REPLAY_IDENTITY_CHANGED') return await finish('error', error.message)
     diag(`orch-exec unexpected error (run=${runId} iter=${iterations} route=${provider}/${model} code=${error?.code ?? 'none'}): ${readable(error?.message ?? String(error), 280)}`)
     const retryable = transient(error)
-    return { ...await finish('error', `Could not safely continue execution${providerCode(error)}${providerDetail(error)}.${retryable ? ' The planner may retry with the same execution memory.' : ' Inspect the route or the last recorded operation before trying again.'}`), ...(retryable ? { retryable: true } : {}) }
+    return { ...await finish('error', `Could not safely continue execution${providerCode(error)}${providerDetail(error)}.${retryable ? ' The planner may retry with the same execution memory.' : ' Inspect the route or the last recorded operation before trying again.'}`, { failureKind: classifyFailure(error).kind, failureCode: error?.code ?? 'EXECUTION_ERROR' }), ...(retryable ? { retryable: true } : {}) }
   } finally {
     try { unsubscribe?.() } finally { active.delete(sessionId) }
   }
