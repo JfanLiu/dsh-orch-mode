@@ -375,7 +375,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       const list = catalog(), picked = selection(db, list, session, agent), route = executorRoute(picked), { provider, model } = route
       const chosen = list.find(m => m.id === picked)
       if (!chosen) throw fault('unavailable', 'The selected execution model is unavailable; choose a route from the Orchestrator menu')
-      const mode = args.mode, requestedAccess = args.access ?? 'workspace'
+      const mode = args.mode, requestedAccess = (args.access == null || args.access === '') ? 'workspace' : args.access
       if (!['workspace', 'read-only'].includes(requestedAccess)) throw fault('invalid-input', 'Invalid execution access')
       const access = mode === 'consult' || mode === 'propose' ? 'read-only' : requestedAccess
       const allowedTools = args.tools ?? null
@@ -385,7 +385,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       if (!['consult', 'step', 'propose', 'autonomous'].includes(mode) || typeof args.instruction !== 'string' || !args.instruction.trim() || args.instruction.length > 24000) {
         throw fault('invalid-input', 'Invalid execution brief')
       }
-      const refs = args.refs ?? []
+      const refs = (args.refs ?? []).map(r => typeof r === 'string' ? r.trim() : r)
       if (!Array.isArray(refs) || refs.length > 4 || refs.some(r => typeof r !== 'string' || !/^([px]):\d{1,12}$/.test(r))) {
         throw fault('invalid-input', 'Use up to four original evidence references')
       }
@@ -396,10 +396,10 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       })
       const instruction = [args.instruction, ...excerpts].join('\n\n')
       const limits = {}
-      if (args.max_iterations !== undefined) { if (!Number.isSafeInteger(args.max_iterations) || args.max_iterations < 1 || args.max_iterations > 120) throw fault('invalid-input', 'max_iterations must be an integer from 1 through 120'); limits.maxIterations = args.max_iterations }
-      if (args.max_tool_calls !== undefined) { if (!Number.isSafeInteger(args.max_tool_calls) || args.max_tool_calls < 0 || args.max_tool_calls > 200) throw fault('invalid-input', 'max_tool_calls must be an integer from 0 through 200'); limits.maxToolCalls = args.max_tool_calls }
-      if (args.checkpoint_ms !== undefined) { if (!Number.isSafeInteger(args.checkpoint_ms) || args.checkpoint_ms < 0 || args.checkpoint_ms > 900000) throw fault('invalid-input', 'checkpoint_ms must be an integer from 0 through 900000'); limits.checkpointMs = args.checkpoint_ms }
-      if (args.timeout_ms !== undefined) { if (!Number.isSafeInteger(args.timeout_ms) || args.timeout_ms < 10000 || args.timeout_ms > 900000) throw fault('invalid-input', 'timeout_ms must be an integer from 10000 through 900000'); limits.timeoutMs = args.timeout_ms }
+      if (args.max_iterations != null) { if (!Number.isSafeInteger(args.max_iterations) || args.max_iterations < 1 || args.max_iterations > 120) throw fault('invalid-input', 'max_iterations must be an integer from 1 through 120'); limits.maxIterations = args.max_iterations }
+      if (args.max_tool_calls != null) { if (!Number.isSafeInteger(args.max_tool_calls) || args.max_tool_calls < 0 || args.max_tool_calls > 200) throw fault('invalid-input', 'max_tool_calls must be an integer from 0 through 200'); limits.maxToolCalls = args.max_tool_calls }
+      if (args.checkpoint_ms != null) { if (!Number.isSafeInteger(args.checkpoint_ms) || args.checkpoint_ms < 0 || args.checkpoint_ms > 900000) throw fault('invalid-input', 'checkpoint_ms must be an integer from 0 through 900000'); limits.checkpointMs = args.checkpoint_ms }
+      if (args.timeout_ms != null) { if (!Number.isSafeInteger(args.timeout_ms) || args.timeout_ms < 10000 || args.timeout_ms > 900000) throw fault('invalid-input', 'timeout_ms must be an integer from 10000 through 900000'); limits.timeoutMs = args.timeout_ms }
       if (allowedTools?.length) {
         if (limits.maxToolCalls === 0) throw fault('invalid-input', 'A nonempty tools list requires a nonzero tool-call budget.')
         const box = operatorBox({ agent, toolContext, allowedTools, access, signal })

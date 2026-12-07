@@ -34,12 +34,16 @@ export function usageSample(raw) {
   const s = newUsage()
   s.calls = 1
   if (!count(raw?.inputTokens) || !count(raw?.outputTokens)) return s
+  const reasoning = count(raw.reasoningTokens) ? raw.reasoningTokens : 0
+  const read = count(raw.cacheReadTokens) ? raw.cacheReadTokens : 0
+  const write = count(raw.cacheWriteTokens) ? raw.cacheWriteTokens : 0
+  if (raw.inputTokens === 0 && raw.outputTokens === 0 && read === 0 && write === 0 && reasoning === 0) return s
   s.reported = 1
   s.uncachedInput = raw.inputTokens
   s.output = raw.outputTokens
-  s.reasoningTokens = count(raw.reasoningTokens) ? raw.reasoningTokens : 0
-  s.cacheRead = count(raw.cacheReadTokens) ? raw.cacheReadTokens : 0
-  s.cacheWrite = count(raw.cacheWriteTokens) ? raw.cacheWriteTokens : 0
+  s.reasoningTokens = reasoning
+  s.cacheRead = read
+  s.cacheWrite = write
   s.writeSamples = count(raw.cacheWriteTokens) ? 1 : 0
   if (count(raw.cacheReadTokens)) {
     s.cacheSamples = 1
