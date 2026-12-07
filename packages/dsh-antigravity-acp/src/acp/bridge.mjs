@@ -208,6 +208,15 @@ export function createAcpBridge(options = {}) {
   const homeDir = isAbsolute(options.homeDir ?? '') ? resolve(options.homeDir) : resolve(fallbackHome)
   const appDataDir = typeof options.appDataDir === 'string' && options.appDataDir ? options.appDataDir : 'agy-acp-probe'
   const geminiDir = typeof options.geminiDir === 'string' && options.geminiDir ? options.geminiDir : '.gemini'
+  const geminiRoot = isAbsolute(geminiDir) ? resolve(geminiDir) : resolve(homeDir, geminiDir)
+  const appDataRoot = isAbsolute(appDataDir) ? resolve(appDataDir) : resolve(geminiRoot, appDataDir)
+
+  function transcriptPathFor(acpSessionId) {
+    if (typeof acpSessionId !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(acpSessionId) || acpSessionId === '.' || acpSessionId === '..') {
+      return null
+    }
+    return join(appDataRoot, 'brain', acpSessionId, '.system_generated', 'logs', 'transcript.jsonl')
+  }
   const handshakeTimeoutMs = options.handshakeTimeoutMs ?? 25_000
   const cancelTimeoutMs = options.cancelTimeoutMs ?? 2_000
   const promptTimeoutMs = options.promptTimeoutMs ?? 600_000
@@ -712,6 +721,7 @@ export function createAcpBridge(options = {}) {
     prompt,
     oneShotPrompt,
     resetSession,
+    transcriptPathFor,
     getStderrTail,
     dispose,
   }

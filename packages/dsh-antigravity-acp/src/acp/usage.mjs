@@ -1,4 +1,7 @@
+import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs'
+
 const isCount = value => Number.isSafeInteger(value) && value >= 0
+const MAX_TRANSCRIPT_CHUNK_BYTES = 4 * 1024 * 1024
 
 /**
  * Normalize ACP `result.usage` into DSH `TokenUsage` where `inputTokens` is strictly uncached input.
@@ -94,4 +97,132 @@ export function formatUsageSummary(usage) {
   const denom = input + read + (isCount(mapped.cacheWriteTokens) ? mapped.cacheWriteTokens : 0)
   const pct = denom > 0 && isCount(mapped.cacheReadTokens) ? `${((read / denom) * 100).toFixed(1)}%` : '—'
   return `${total} tok (cache ${pct})`
+}
+
+/**
+ * Incrementally tail an Antigravity session's local `transcript.jsonl` so intermediate
+ * tool-call steps report live token/cache usage immediately and interrupted turns do not
+ * lose completed steps, while reconciling cleanly against `result.usage` at turn end.
+ */
+export function createTranscriptUsageTracker(filePath, contextInfo = {}) {
+  let byteOffset = 0
+  if (typeof filePath === 'string' && filePath) {
+    try {
+      const size = statSync(filePath).size
+      if (Number.isSafeInteger(size) && size > 0) byteOffset = size
+    } catch {
+      byteOffset = 0
+    }
+  }
+  const seenSteps = new Set()
+  let emittedCalls = 0
+  const emitted = {
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    hasCacheRead: false,
+    hasCacheWrite: false,
+  }
+
+  function takeStepUsage() {
+    if (typeof filePath !== 'string' || !filePath) return null
+    let chunkText = ''
+    let fd = null
+    try {
+      fd = openSync(filePath, 'r')
+      const size = fstatSync(fd).size
+      if (!Number.isSafeInteger(size) || size <= 0) return null
+      if (size < byteOffset) byteOffset = size
+      if (size === byteOffset) return null
+      const len = Math.min(size - byteOffset, MAX_TRANSCRIPT_CHUNK_BYTES)
+      const buf = Buffer.allocUnsafe(len)
+      const bytesRead = readSync(fd, buf, 0, len, byteOffset)
+      if (bytesRead <= 0) return null
+      const slice = buf.subarray(0, bytesRead)
+      const lastNewline = slice.lastIndexOf(0x0a)
+      if (lastNewline < 0) return null
+      byteOffset += lastNewline + 1
+      chunkText = slice.subarray(0, lastNewline).toString('utf8')
+    } catch {
+      return null
+    } finally {
+      if (fd !== null) {
+        try { closeSync(fd) } catch {}
+      }
+    }
+
+    let inSum = 0, outSum = 0, readSum = 0, writeSum = 0
+    let hasRead = false, hasWrite = false, matched = 0, rowModel = null
+    for (const line of chunkText.split(/\r?\n/)) {
+      if (!line) continue
+      let row
+      try { row = JSON.parse(line) } catch { continue }
+      if (!row || typeof row !== 'object') continue
+      const stepIdx = row.step_index
+      if (Number.isSafeInteger(stepIdx) && seenSteps.has(stepIdx)) continue
+      if (!isCount(row.input_tokens) || !isCount(row.output_tokens)) continue
+      const readTok = isCount(row.cache_read_tokens) ? row.cache_read_tokens : undefined
+      const writeTok = isCount(row.cache_write_tokens) ? row.cache_write_tokens : undefined
+      if (row.input_tokens === 0 && row.output_tokens === 0 && (readTok ?? 0) === 0 && (writeTok ?? 0) === 0) continue
+      if (Number.isSafeInteger(stepIdx)) seenSteps.add(stepIdx)
+      inSum += row.input_tokens
+      outSum += row.output_tokens
+      if (readTok !== undefined) { readSum += readTok; hasRead = true }
+      if (writeTok !== undefined) { writeSum += writeTok; hasWrite = true }
+      if (typeof row.model === 'string' && row.model) rowModel = row.model
+      matched += 1
+    }
+    if (!matched) return null
+
+    emittedCalls += 1
+    emitted.inputTokens += inSum
+    emitted.outputTokens += outSum
+    emitted.cacheReadTokens += readSum
+    emitted.cacheWriteTokens += writeSum
+    if (hasRead) emitted.hasCacheRead = true
+    if (hasWrite) emitted.hasCacheWrite = true
+
+    const modelName = typeof contextInfo?.model === 'string' && contextInfo.model ? contextInfo.model : rowModel
+    return {
+      inputTokens: inSum,
+      outputTokens: outSum,
+      totalTokens: inSum + readSum + writeSum + outSum,
+      ...(hasRead ? { cacheReadTokens: readSum } : {}),
+      ...(hasWrite ? { cacheWriteTokens: writeSum } : {}),
+      ...(modelName ? { model: modelName } : {}),
+      ...(typeof contextInfo?.provider === 'string' && contextInfo.provider ? { provider: contextInfo.provider } : {}),
+    }
+  }
+
+  function reconcileFinal(wireUsage) {
+    const mapped = (wireUsage && typeof wireUsage === 'object' && isCount(wireUsage.totalTokens) && isCount(wireUsage.inputTokens) && isCount(wireUsage.outputTokens))
+      ? wireUsage
+      : mapAcpUsage(wireUsage, contextInfo)
+    if (!mapped) return takeStepUsage()
+    if (emittedCalls === 0) return mapped
+
+    const inputTokens = Math.max(0, mapped.inputTokens - emitted.inputTokens)
+    const outputTokens = Math.max(0, mapped.outputTokens - emitted.outputTokens)
+    const hasRead = mapped.cacheReadTokens !== undefined || emitted.hasCacheRead
+    const cacheReadTokens = hasRead ? Math.max(0, (mapped.cacheReadTokens ?? 0) - emitted.cacheReadTokens) : undefined
+    const hasWrite = mapped.cacheWriteTokens !== undefined || emitted.hasCacheWrite
+    const cacheWriteTokens = hasWrite ? Math.max(0, (mapped.cacheWriteTokens ?? 0) - emitted.cacheWriteTokens) : undefined
+    const reasoningTokens = mapped.reasoningTokens
+    const totalTokens = inputTokens + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0) + outputTokens
+    if (totalTokens === 0 && !reasoningTokens) return null
+
+    return {
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+      ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+      ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+      ...(mapped.model ? { model: mapped.model } : {}),
+      ...(mapped.provider ? { provider: mapped.provider } : {}),
+    }
+  }
+
+  return { takeStepUsage, reconcileFinal }
 }

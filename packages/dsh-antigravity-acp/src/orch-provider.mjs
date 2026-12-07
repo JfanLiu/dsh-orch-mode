@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { extractPromptBlocks } from './acp/attachments.mjs'
 import { buildLanguageDirective, detectConversationLanguage } from './acp/language.mjs'
 import { createMcpHttpServer } from './acp/mcp-server.mjs'
+import { createTranscriptUsageTracker } from './acp/usage.mjs'
 import { PROVIDER_ID } from './normal-adapter.mjs'
 import { createPlannerRouteStore, wirePlannerHost } from './planner-host.mjs'
 import { neutralizeSlashCommands } from './turn-runner.mjs'
@@ -198,7 +199,7 @@ export function registerOrchProvider({
     const partialChunks = []
     let failureRef = null
     const budgetStop = new AbortController()
-    const scope = { controller: new AbortController(), pending: new Set(), run: runTool }
+    const scope = { controller: new AbortController(), pending: new Set(), run: runTool, usageTracker: null }
     const promptSignal = AbortSignal.any([signal, scope.controller.signal, budgetStop.signal].filter(Boolean))
     const toolsHandoff = 'Tool call budget reached. Do not call more tools; return the outcome, remaining work, and evidence now.'
     const checkpointHandoff = 'Checkpoint arrived. Do not call more tools; return a self-contained handoff: what you completed, which checks ran and their results, what remains unverified, and the next useful step.'
@@ -248,6 +249,8 @@ export function registerOrchProvider({
     async function runTool({ name, args, signal: mcpSignal }) {
         const toolSignal = AbortSignal.any([promptSignal, mcpSignal].filter(Boolean))
         toolSignal.throwIfAborted()
+        const stepUsage = scope.usageTracker?.takeStepUsage()
+        if (stepUsage) await emit?.({ type: 'usage', usage: stepUsage })
         if (!allowedNames.has(name)) {
           return { content: [{ type: 'text', text: `Tool "${name}" is not admitted in this delegation.` }], isError: true }
         }
@@ -356,6 +359,10 @@ export function registerOrchProvider({
         acpSessionId: retainedId ?? (!interrupted && state.toolCatalog === toolCatalog ? state.acpSessionId : undefined),
         resumeIfSupported: true,
         async prepareContent(activeId) {
+          const transcriptPath = bridge.transcriptPathFor?.(activeId) ?? null
+          scope.usageTracker = transcriptPath
+            ? createTranscriptUsageTracker(transcriptPath, { ...(pinnedModel ? { model: pinnedModel } : {}) })
+            : null
           if (!interrupted && activeId === state.acpSessionId && state.toolCatalog === toolCatalog) return currentBlocks
           const evidence = transferredHistory || (typeof recoveryHistory === 'function' ? recoveryHistory() : '')
           if (!saved && !evidence) return currentBlocks
@@ -382,7 +389,8 @@ export function registerOrchProvider({
 
       scope.accepting = false
       mcp.setTools([])
-      if (res.usage) await emit?.({ type: 'usage', usage: res.usage })
+      const finalUsage = scope.usageTracker ? scope.usageTracker.reconcileFinal(res.usage) : res.usage
+      if (finalUsage) await emit?.({ type: 'usage', usage: finalUsage })
       const cancelled = res.stopReason === 'cancelled'
       const text = clip(res.text || partialChunks.join(''), MAX_HANDOFF).trim()
       if (hitBudget && !signal?.aborted && (cancelled || !text)) return budgetOutcome(text)
@@ -404,6 +412,8 @@ export function registerOrchProvider({
         ...(capped ? { limitReason: hitBudget ? (limitKind ?? 'tools') : 'iterations' } : {}),
       })
     } catch (error) {
+      const tailUsage = scope.usageTracker?.takeStepUsage()
+      if (tailUsage) { try { await emit?.({ type: 'usage', usage: tailUsage }) } catch {} }
       if (signal?.aborted) throw error
       entry.retainedSessionId = error?.retainedSessionId
       const code = Object.hasOwn(EXEC_FAILURES, error?.code) ? error.code : null
