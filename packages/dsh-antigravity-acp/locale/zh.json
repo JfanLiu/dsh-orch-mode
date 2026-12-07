@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP",
+    "description": "将本地 Antigravity ACP 模型与推理等级作为可插拔编排/执行通道接入 DSH。"
+  }
+}

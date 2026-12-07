@@ -1,0 +1,60 @@
+import { clientRequestSchema } from '@deepseek-ai/dsh-client-connection'
+import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
+import { createOrchHost } from './orch-host.js'
+import { diag } from './log.js'
+
+// Temporary bring-up marker: proves the module was imported at all.
+diag(`orch-mode module loaded pid=${process.pid}`)
+
+export const name = 'dsh-orch-mode'
+export const inject = ['llm', 'sessions', 'agents', 'agentPresets']
+const endpoints = ['orch/state', 'orch/select', 'orch/configure']
+
+/** Register authenticated /api RPC endpoints for Pure Orch mode. */
+export function registerOrchTransport(connection, handler) {
+  const disposers = []
+  try {
+    for (const endpoint of endpoints) {
+      const method = `${name}/${endpoint}`
+      disposers.push(connection.fetch.register({
+        path: `/api/${method}`, methods: ['POST'], requestBody: 'buffered',
+        async fetch(request) {
+          if (request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+            return new Response('content type must be application/json', { status: 415 })
+          }
+          let body
+          try { body = await request.json() } catch { return new Response('invalid JSON', { status: 400 }) }
+          const envelope = clientRequestSchema.safeParse(body)
+          if (!envelope.success || envelope.data.method !== method) return new Response('invalid RPC envelope', { status: 400 })
+          let result
+          try {
+            request.signal.throwIfAborted()
+            result = await handler(endpoint, envelope.data.payload, request.signal)
+          } catch {
+            result = { ok: false, error: { code: 'internal', message: 'Orchestrator request failed', details: { issues: [] } } }
+          }
+          return Response.json({ type: 'server-response', rpcId: envelope.data.rpcId, result })
+        },
+      }))
+    }
+  } catch (error) {
+    for (const dispose of disposers.reverse()) void dispose()
+    throw error
+  }
+  return async () => { for (const dispose of disposers.reverse()) await dispose() }
+}
+
+export function apply(ctx, config = {}) {
+  diag(`orch-mode apply called keys=${Object.keys(config ?? {}).join(',')}`)
+  const host = createOrchHost({ ctx, root: dshHomePath('state', 'dsh-orch-mode') })
+  ctx.provide('dshOrchMode', host)
+  ctx.on('llm/adapters-updated', () => host.invalidateCatalog())
+  ctx.on('session/event', (session, event) => host.observe(session, event))
+  ctx.on('session/disposed', session => host.disposeSession(session))
+  ctx.effect(() => () => host.dispose(), 'dsh-orch-mode: executor storage')
+  ctx.inject(['connection'], scoped => scoped.effect(
+    () => registerOrchTransport(scoped.connection, (endpoint, payload, signal) => host.rpc(endpoint, payload, signal)),
+    'dsh-orch-mode: browser control',
+  ))
+  diag('orch-mode registered')
+}

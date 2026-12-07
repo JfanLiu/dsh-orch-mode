@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Pure Orchestrator Mode",
+    "description": "Standalone two-model orchestration with /goal and /plan support, unified planner/executor menus, and pluggable external routes."
+  }
+}

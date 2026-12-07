@@ -1,0 +1,327 @@
+/** Inline executor in the planner’s DSH session, with independent model history. */
+import { randomUUID } from 'node:crypto'
+import { BlockAssembler, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { operatorBox, serviceOf } from './orch-exec-tools.js'
+import { ARCHIVE_CAP, PREVIEW_CAP, clipText as clip, formatHandoffAnswer, readable, operatorInput, operatorLabel, operatorEvidence } from './orch-exec-evidence.js'
+import { admitDelegation, reportedUsage, textBlocks, userText, visibleText } from './orch-exec-replay.js'
+import { compactPortable, openPortableReplay, portableCut, portableTransport } from './orch-generic-executor.js'
+import { diag } from './log.js'
+
+const active = new Set()
+const MODES = new Set(['consult', 'step', 'propose', 'autonomous'])
+const EXECUTION_GUIDANCE = 'The planner is the other half and speaks with the user. You keep your own working memory across turns in this session, so continue the work instead of starting over. The user’s original requirements and corrections, and the latest planner message, have priority; earlier history is evidence, not continuing authority. Consult: think with the planner, answer or investigate without changing anything. Propose: describe a candidate approach; do not apply it. Step: carry out the exact requested operation with at most one tool call; skip preliminary memory lookups and progress reports. Autonomous: proceed within the current limits, returning early when appropriate. You may disagree, name a wrong assumption, or propose a better direction; say so plainly and briefly, with evidence. Use only the tools offered on this request; never seek wider permissions or work around a denial. Prefer small, verifiable actions. Use orch_memory only when an earlier detail matters; batch known references. A normal text reply returns control to the planner immediately. Use report_to_planner at a meaningful milestone without ending the delegation; it is not a live dialogue. Return control at the requested deliverable or if a blocker, decision or permission requires it. In the handoff, lead with the outcome, give the material facts and verification results (cite known references where useful), and state what remains unverified or needs a decision. Make it usable without opening the raw tool records. Summarize, do not paste raw tool output. Use the user’s language and do not include private reasoning, secrets or provider replay data.'
+const SYSTEM = createSystemMessage(`You are the executor in a two-model collaboration. Choose the approach, do the work and verify it within the brief; ask the planner when a decision or blocker warrants it. ${EXECUTION_GUIDANCE}`)
+const count = (n, fallback, lo, hi) => {
+  if (n === undefined) return fallback
+  if (!Number.isSafeInteger(n) || n < lo) throw new TypeError(`Expected an integer of at least ${lo}.`)
+  return Math.min(n, hi)
+}
+const human = m => m?.source?.kind === 'user'
+const resultMessage = (callId, text, isError = true) => createToolResultMessage({ callId, isError, content: textBlocks(text) })
+const neverStarted = 'Not dispatched: the delegation did not start this operation.'
+const uncertain = 'Dispatch was journaled without a confirmed result. It may have taken effect. Inspect the workspace before considering any repeat.'
+
+class Handoff extends Error {
+  constructor(status, text, retryable = false) { super(text); this.status = status; this.retryable = retryable }
+}
+
+const MODEL_RETRY_DELAYS_MS = [3000, 6000, 12000]
+const MAX_CONSECUTIVE_OPERATOR_FAILURES = 4
+const TRANSIENT_CODES = new Set([
+  'TRANSPORT', 'NETWORK', 'TIMEOUT', 'ECONNRESET', 'ETIMEDOUT',
+  'OVERLOADED', 'RATE_LIMIT', 'SERVICE_UNAVAILABLE', 'SERVER',
+  'STREAM_CLOSED', 'EMPTY_RESPONSE',
+])
+const TRANSIENT_MESSAGE = /\b(?:server_error|overloaded|try again later|service unavailable|bad gateway|gateway timeout|stream (?:was )?interrupted|stream ended|premature close|temporarily unavailable|too many requests|rate.?limit|internal server error)\b/i
+
+function providerCode(error) { return /^[A-Z0-9_:-]{1,64}$/i.test(error?.code ?? '') ? ` (${error.code})` : '' }
+function providerDetail(error) {
+  const raw = typeof error?.message === 'string' ? error.message.replace(/\s+/g, ' ').trim() : ''
+  if (!raw) return ''
+  const cleaned = readable(raw, 280).replace(/\.+$/, '')
+  return cleaned ? `: ${cleaned}` : ''
+}
+function transient(error) {
+  if (TRANSIENT_CODES.has(error?.code)) return true
+  if ((!error?.code || error.code === 'PI_AI_ERROR' || error.code === 'UNKNOWN') && typeof error?.message === 'string') {
+    return TRANSIENT_MESSAGE.test(error.message)
+  }
+  return false
+}
+function sleepAbortable(ms, signal) {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('Aborted'))
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal.reason ?? new Error('Aborted'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function operatorFailureText(call, body, label) {
+  if (call.name === 'read_dsh_session') {
+    const first = body.slice(0, 1024).split('\n', 1)[0]
+    const invalid = /^(?:Error: )?stored session [^\r\n]+ failed validation: (?:Error: )?session event at seq (\d{1,12}) lacks an identified message\b/.exec(first)
+    if (invalid) return `The stored DSH session failed validation: event ${invalid[1]} has no message ID. The normal transcript reader cannot continue.`
+  }
+  return `${label} was refused or failed. Check the failed operation's reference only if you need the exact error.`
+}
+
+export async function runOrchExecution({ ctx, agent, signal: callerSignal, model, mode = 'consult', instruction, limits = {},
+  context, history, store, onEvent, toolContext, allowedTools = null, access = 'workspace', onLimit = 'report', steer, reasoningEffort, provider }) {
+  const sessionId = agent?.session?.id
+  if (!sessionId || agent.id !== sessionId || !ctx || (toolContext && toolContext.agent !== agent)) throw new TypeError('Expected the exact planner Agent, Session and ToolRunContext.')
+  if (!MODES.has(mode) || !['read-only', 'workspace'].includes(access) || typeof provider !== 'string' || !provider.trim()) throw new TypeError('Unsupported executor route, mode or access.')
+  if (typeof instruction !== 'string' || !instruction.trim() || instruction.length > 128_000 || typeof model !== 'string' || !model.trim()) throw new TypeError('A model and bounded, nonempty delegation are required.')
+  if (allowedTools != null && (!Array.isArray(allowedTools) || !allowedTools.every(n => typeof n === 'string'))) throw new TypeError('allowedTools must be a list of DSH tool names when given.')
+  if (!['readExecution', 'saveExecution', 'record'].every(k => typeof store?.[k] === 'function')) throw new TypeError('A session-bound durable execution store is required.')
+  const maxIterations = count(limits.maxIterations, 60, 1, 120)
+  const maxToolCalls = Math.min(mode === 'step' ? 1 : 200, count(limits.maxToolCalls, 80, 0, 200))
+  let maxTokens = count(limits.maxTokens, undefined, 1, 524_288)
+  const duration = count(limits.timeoutMs, 900_000, 1, 900_000)
+  access = mode === 'consult' || mode === 'propose' ? 'read-only' : access
+  const runId = randomUUID(), meta = { role: 'executor', runId, mode, provider, model }
+  let iterations = 0, toolCalls = 0, consecutiveFailures = 0
+  const refs = [], reports = []
+  const archive = async details => {
+    const receipt = await store.record({ ...meta, type: 'evidence', ...details })
+    const ref = typeof receipt === 'string' ? receipt : receipt?.ref
+    if (typeof ref === 'string' && /^x:[\w.:-]{1,150}$/.test(ref)) { refs.push(ref); return ref }
+  }
+  const archiveAnswer = archived => archive({ source: 'answer', text: archived })
+  const emit = async event => {
+    const record = { ...meta, ...event }
+    await store.record(record)
+    try { await onEvent?.(structuredClone(record)) } catch {}
+  }
+  const finish = async (status, text, details = {}) => {
+    const handoff = await formatHandoffAnswer(text, archiveAnswer)
+    const result = {
+      ...meta, status, text: handoff.text, iterations, toolCalls, refs: [...refs],
+      ...(handoff.answerRef ? { answerRef: handoff.answerRef } : {}),
+      ...details, ...(reports.length ? { reports: [...reports] } : {}),
+    }
+    await emit({ type: 'finish', status, text: result.text, iterations, toolCalls, refs: result.refs })
+    return result
+  }
+  if (active.has(sessionId)) return finish('yielded', 'Another inline execution is active in this Session; it was not duplicated.')
+  const steering = new AbortController(), timeout = AbortSignal.timeout(duration)
+  const signal = AbortSignal.any([callerSignal, toolContext?.signal, timeout, steering.signal].filter(Boolean))
+  active.add(sessionId)
+  const pendingHuman = () => [...(agent.inbox?.nextStep ?? []), ...(agent.inbox?.nextTurn ?? [])].filter(human)
+  const before = new Set(pendingHuman())
+  const boundary = () => {
+    if (pendingHuman().some(message => !before.has(message))) steering.abort()
+    signal.throwIfAborted()
+  }
+  const interrupted = () => signal.reason === steering.signal.reason && steering.signal.aborted
+    ? ['yielded', 'New human input is waiting. Return to the planner, read it, and reassess before continuing.']
+    : signal.reason === timeout.reason && timeout.aborted ? ['limited', 'Execution reached its time limit; no further operation was started.', { limitReason: 'timeout' }]
+    : ['aborted', 'Execution was cancelled. Verify any in-flight changes before resuming.']
+  let unsubscribe
+  try {
+    const owner = agent.ctx ?? ctx
+    unsubscribe = owner.on?.('agent/inbox/inserted', ({ agent: recipient, message }) => { if (recipient === agent && human(message)) steering.abort() })
+    await emit({ type: 'start', text: `Inline ${mode} delegation (${access}).` })
+    boundary()
+    const llm = serviceOf(ctx, 'llm')
+    if (!llm?.resolveModelInfo || !llm.prepareCall) throw new Handoff('error', 'This DSH installation does not expose the execution route.')
+    const transport = await portableTransport(llm, provider, model, signal, reasoningEffort, maxTokens)
+    maxTokens = transport.maxTokens
+    const { stream } = transport
+    const { bank, save } = await openPortableReplay(store, sessionId, provider, model)
+    boundary()
+    await admitDelegation(bank, context, instruction, mode, access, history)
+    boundary()
+    await save()
+    const operators = operatorBox({ agent, toolContext, allowedTools, access, signal })
+    const request = { provider, model, sessionId: `orchestrator:executor:${sessionId}`, signal }
+    let forceCompact = false, overflowRecoveryUsed = false
+    const startedAt = Date.now(), checkpointMs = count(limits.checkpointMs, 0, 0, 900_000)
+    const wrapUp = async (limitReason = 'iterations') => {
+      const limit = { limitReason }
+      if (onLimit !== 'report') return await finish('limited', 'Execution reached its limit. Completed operator results are retained; the planner may inspect them or delegate again.', limit)
+      const assembler = new BlockAssembler(), requestId = randomUUID()
+      let outcome = 'error', terminal
+      try {
+        boundary()
+        for await (const chunk of stream({ ...request, purpose: 'orch-execution', tools: [], ...(maxTokens === undefined ? {} : { maxTokens }),
+          messages: [SYSTEM, ...bank.messages, userText('Your operation budget or checkpoint arrived. Give a self-contained handoff: what you completed, which checks actually ran and their results, what remains unverified, and the next useful step or decision. Do not call tools or paste raw output.')] })) {
+          assembler.push(chunk)
+          if (chunk.type === 'finish') terminal = chunk.reason
+        }
+        boundary()
+        const text = visibleText(assembler.blocks())
+        if (terminal?.kind === 'stop' && text.trim()) { outcome = 'completed'; return await finish('limited', text, limit) }
+      } catch {} finally {
+        await emit({ type: 'usage', operation: 'wrap-up', requestId, outcome: signal.aborted ? 'aborted' : outcome, usage: reportedUsage(assembler.usage) })
+      }
+      boundary()
+      return await finish('limited', 'Execution reached its limit. Completed operator results are retained; the planner may inspect them or delegate again.', limit)
+    }
+    while (iterations < maxIterations) {
+      const update = typeof steer === 'function' ? steer() : undefined
+      if (typeof update === 'string' && update.trim()) { bank.messages.push(userText(`Planner update while you work: ${update.trim()}`)); await save() }
+      if (checkpointMs > 0 && toolCalls > 0 && Date.now() - startedAt >= checkpointMs) return await wrapUp('checkpoint')
+      boundary()
+      const tools = toolCalls < maxToolCalls ? operators.schemas() : []
+      const forced = forceCompact
+      const cut = portableCut(bank.messages, transport, tools, forced)
+      if (forced && !cut) throw new Handoff('limited', 'The request exceeds the model context and no complete older history can be compacted.')
+      forceCompact = false
+      if (cut) {
+        const compacted = await compactPortable(stream, request, bank.messages.slice(0, cut))
+        await emit({ type: 'usage', operation: 'compact', requestId: randomUUID(), outcome: signal.aborted ? 'aborted' : compacted.carrier ? 'completed' : 'error', usage: compacted.usage })
+        boundary()
+        if (!compacted.carrier && forced) throw new Handoff('limited', 'The context is full and summarizing the older history did not succeed. The original history is intact.')
+        if (compacted.carrier) {
+          bank.messages.splice(0, cut, compacted.carrier)
+          await save()
+          await emit({ type: 'compacted', text: `Summarized ${cut} earlier execution messages.`, replacedMessages: cut })
+          boundary()
+        }
+      }
+      let assembler, terminal, invalid = false, outcome = 'error', failure = null
+      iterations++
+      for (let attempt = 0; ; attempt++) {
+        assembler = new BlockAssembler()
+        const requestId = randomUUID()
+        terminal = undefined
+        invalid = false
+        outcome = 'error'
+        failure = null
+        let thrownError = null
+        try {
+          for await (const chunk of stream({ ...request, purpose: 'orch-execution', messages: [SYSTEM, ...bank.messages], tools, ...(maxTokens === undefined ? {} : { maxTokens }) })) {
+            if (terminal && chunk.type !== 'usage') invalid = true
+            assembler.push(chunk)
+            if (chunk.type === 'finish') terminal = chunk.reason
+            else if (signal.aborted && chunk.type !== 'usage') break
+          }
+          if (!invalid) {
+            if (terminal?.kind === 'stop' || terminal?.kind === 'tool-calls') outcome = 'completed'
+            else if (terminal?.kind === 'max-tokens') outcome = 'limited'
+            else if (terminal?.kind === 'aborted') outcome = 'aborted'
+          }
+          failure = terminal?.failure ?? null
+        } catch (err) {
+          thrownError = err
+          failure = err
+        } finally {
+          await emit({ type: 'usage', operation: 'model', requestId, outcome: signal.aborted ? 'aborted' : outcome, usage: reportedUsage(assembler.usage) })
+        }
+        boundary()
+        if (!thrownError && !invalid && terminal?.kind === 'error' && terminal.failure?.code === 'CONTEXT_WINDOW_EXCEEDED') break
+        if (outcome !== 'error') break
+        const canRetry = !invalid && (thrownError ? transient(thrownError) : (!terminal || transient(terminal.failure)))
+        diag(`orch-exec model request failed (run=${runId} iter=${iterations} attempt=${attempt + 1}/${MODEL_RETRY_DELAYS_MS.length + 1} route=${provider}/${model} code=${failure?.code ?? 'none'} retryable=${canRetry}): ${readable(failure?.message ?? (invalid ? 'invalid post-finish chunk' : 'no terminal chunk'), 280)}`)
+        if (canRetry && attempt < MODEL_RETRY_DELAYS_MS.length) {
+          if (checkpointMs > 0 && toolCalls > 0 && Date.now() - startedAt >= checkpointMs) return await wrapUp('checkpoint')
+          await sleepAbortable(MODEL_RETRY_DELAYS_MS[attempt], signal)
+          boundary()
+          continue
+        }
+        if (thrownError && !transient(thrownError)) throw thrownError
+        break
+      }
+      if (!invalid && terminal?.kind === 'error' && terminal.failure?.code === 'CONTEXT_WINDOW_EXCEEDED') {
+        if (!overflowRecoveryUsed && !cut && iterations < maxIterations) { overflowRecoveryUsed = forceCompact = true; continue }
+        throw new Handoff('limited', 'The execution model’s context is full. Completed work and readable evidence are retained.')
+      }
+      if (outcome === 'error') {
+        const retryable = !invalid && (!terminal || transient(failure))
+        throw new Handoff('error', `The execution model did not complete the model request${providerCode(failure)}${providerDetail(failure)}. No partial operator call was executed.${retryable ? ' The planner may retry with the same execution memory.' : ''}`, retryable)
+      }
+      if (outcome === 'aborted') throw new Handoff('aborted', 'The provider cancelled the execution request; no partial operator call ran.')
+      const reply = assembler.message({ provider, model, ...(assembler.replayState === undefined ? {} : { replayState: assembler.replayState }) })
+      const thoughts = reply.content.filter(b => b.type === 'reasoning').map(b => b.text).join('\n').trim()
+      if (thoughts) await emit({ type: 'thought', text: readable(thoughts, 600) })
+      const calls = reply.content.filter(b => b.type === 'tool-call'), text = visibleText(reply.content)
+      if ((calls.length > 0) !== (terminal.kind === 'tool-calls') || calls.some(c => !c.id || typeof c.arguments !== 'string' || typeof c.name !== 'string') ||
+        new Set(calls.map(c => c.id)).size !== calls.length || calls.some(c => bank.messages.some(m => m.role === 'tool' && m.toolCallId === c.id))) {
+        throw new Handoff('error', 'The model returned an invalid or repeated operator call; it was not executed.')
+      }
+      if (!calls.length && !text.trim()) {
+        boundary()
+        return await finish('limited', outcome === 'limited'
+          ? 'The model reached its output limit without a readable answer.'
+          : 'The model returned no readable answer.')
+      }
+      bank.messages.push(reply)
+      const firstResult = bank.messages.length
+      for (const call of calls) bank.messages.push(resultMessage(call.id, neverStarted))
+      await save()
+      if (!calls.length) {
+        boundary()
+        if (outcome === 'limited') return await finish('limited', text)
+        return await finish(mode === 'propose' ? 'proposed' : 'completed', text)
+      }
+      if (text.trim()) {
+        const msg = await formatHandoffAnswer(text, archiveAnswer)
+        await emit({ type: 'message', text: msg.text, ...(msg.answerRef ? { ref: msg.answerRef } : {}) })
+      }
+      const deferred = []
+      for (const [i, call] of calls.entries()) {
+        boundary()
+        if (toolCalls >= maxToolCalls) break
+        if (!tools.some(t => t.name === call.name)) throw new Handoff('limited', 'The model requested an operator outside this delegation. It was not dispatched.')
+        const callId = randomUUID(), label = operatorLabel(call)
+        await emit({ type: 'action', phase: 'started', callId, tool: call.name, label, input: operatorInput(call), text: `Requested ${label}.` })
+        boundary()
+        bank.messages[firstResult + i] = resultMessage(call.id, uncertain)
+        await save()
+        boundary()
+        toolCalls++
+        let answer
+        try { answer = await operators.execute({ ...call, id: callId }) }
+        catch { throw new Handoff('error', `DSH did not confirm the outcome of ${label}; inspect it before retrying.`) }
+        const report = answer.report
+        const body = visibleText(answer.content) || '[No text result.]'
+        const readableBody = report ? [report.summary, report.question].filter(Boolean).join('\n\n') : body
+        bank.messages[firstResult + i] = resultMessage(call.id, clip(body, 48_000), answer.isError)
+        for (const m of answer.additionalContexts ?? []) if (m.role === 'user' && Array.isArray(m.content)) deferred.push(createUserMessage({
+          content: textBlocks(clip(visibleText(m.content), 16_000)), source: { kind: 'tool', callId: call.id },
+        }))
+        await save()
+        const phase = answer.isError ? 'failed' : 'succeeded'
+        const ref = await archive({ source: 'operator', callId, tool: call.name, phase, text: operatorEvidence(call, readableBody) })
+        if (report) {
+          reports.push({ summary: readable(report.summary, 1000), ...(report.question ? { question: readable(report.question, 300) } : {}), ...(ref ? { ref } : {}) })
+          if (reports.length > 4) reports.shift()
+        }
+        await emit({ type: 'action', phase, callId, tool: call.name, label, output: readable(readableBody, 1500), ...(ref ? { ref } : {}), text: `${label}: ${phase}.` })
+        boundary()
+        consecutiveFailures = answer.isError ? consecutiveFailures + 1 : 0
+        if (answer.stop) {
+          bank.messages.push(...deferred)
+          await save()
+          return answer.isError
+            ? await finish('limited', operatorFailureText(call, body, label), ref ? { failureRef: ref } : {})
+            : await finish('completed', `${label} concluded the operation.`)
+        }
+        if (consecutiveFailures >= MAX_CONSECUTIVE_OPERATOR_FAILURES) {
+          bank.messages.push(...deferred)
+          await save()
+          return await finish('limited', `${label} failed after ${consecutiveFailures} consecutive operator errors. Check the failed operation's reference only if you need the exact error.`, ref ? { failureRef: ref } : {})
+        }
+      }
+      bank.messages.push(...deferred)
+      if (deferred.length) await save()
+    }
+    return await wrapUp()
+  } catch (error) {
+    if (signal.aborted) return await finish(...interrupted())
+    if (error instanceof Handoff) return { ...await finish(error.status, error.message), ...(error.retryable ? { retryable: true } : {}) }
+    if (error?.code === 'ORCH_REPLAY_IDENTITY_CHANGED') return await finish('error', error.message)
+    diag(`orch-exec unexpected error (run=${runId} iter=${iterations} route=${provider}/${model} code=${error?.code ?? 'none'}): ${readable(error?.message ?? String(error), 280)}`)
+    const retryable = transient(error)
+    return { ...await finish('error', `Could not safely continue execution${providerCode(error)}${providerDetail(error)}.${retryable ? ' The planner may retry with the same execution memory.' : ' Inspect the route or the last recorded operation before trying again.'}`), ...(retryable ? { retryable: true } : {}) }
+  } finally {
+    try { unsubscribe?.() } finally { active.delete(sessionId) }
+  }
+}

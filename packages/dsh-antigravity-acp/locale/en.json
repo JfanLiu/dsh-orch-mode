@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Antigravity ACP",
+    "description": "Expose local Antigravity ACP models, reasoning tiers, and native DSH sessions as pluggable planner/executor routes."
+  }
+}
