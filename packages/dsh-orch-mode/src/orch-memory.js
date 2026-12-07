@@ -50,16 +50,48 @@ const isEvidenceRef = ref => typeof ref === 'string' && /^[px]:\d{1,12}$/.test(r
 const isOffset = offset => Number.isSafeInteger(offset) && offset >= 0
 
 function parseRange(value) {
-  const m = typeof value === 'string' && /^([px]):(\d{1,12})\.\.\1:(\d{1,12})$/.exec(value)
-  if (!m || Number(m[2]) > Number(m[3])) throw new Error('Use an ascending, inclusive range in one namespace, e.g. x:25..x:28.')
-  return { prefix: m[1], start: Number(m[2]), end: Number(m[3]) }
+  const trimmed = typeof value === 'string' ? value.trim() : ''
+  const m = /^([px]):(\d{1,12})(?:\s*\.\.\s*(?:\1:)?(\d{1,12}))?$/.exec(trimmed)
+  const start = m ? Number(m[2]) : 0, end = m ? Number(m[3] ?? m[2]) : -1
+  if (!m || start > end) throw new Error('Use an ascending, inclusive range in one namespace, e.g. x:25..x:28 (or x:25 for one record).')
+  return { prefix: m[1], start, end }
+}
+
+export function normalizeMemoryInput(input = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Memory input must be a JSON object.')
+  if (['ref', 'offset', 'end'].some(key => Object.hasOwn(input, key) && input[key] != null && input[key] !== '')) {
+    throw new Error('Use a reference range (e.g. {"range":"x:25..x:25"}) or the pages array (e.g. {"pages":[{"ref":"x:25","offset":0}]}), not a top-level ref, offset or end.')
+  }
+  const range = input.range == null ? undefined : typeof input.range === 'string' ? (input.range.trim() || undefined) : input.range
+  const refs = input.refs == null ? undefined : Array.isArray(input.refs)
+    ? (input.refs.length ? input.refs.map(r => typeof r === 'string' ? r.trim() : r) : undefined)
+    : input.refs
+  const pages = input.pages == null ? undefined : Array.isArray(input.pages)
+    ? (input.pages.length ? input.pages.map(p => {
+        if (!p || typeof p !== 'object' || Array.isArray(p)) return p
+        const next = { ...p }
+        if (typeof next.ref === 'string') next.ref = next.ref.trim()
+        if (next.offset == null) delete next.offset
+        if (next.end == null) delete next.end
+        return next
+      }) : undefined)
+    : input.pages
+  const query = input.query == null ? undefined : typeof input.query === 'string' ? (input.query.trim() === '' ? undefined : input.query) : input.query
+  const scope = input.scope == null ? undefined : typeof input.scope === 'string' ? (input.scope.trim() || undefined) : input.scope
+  const limit = input.limit == null ? undefined : input.limit
+  return { range, refs, pages, query, scope, limit }
 }
 
 export function searchBoth(session, store, input = {}) {
-  const { scope = 'both', ref, range, query = '', offset = 0 } = input
+  const scope = input.scope == null || input.scope === '' ? 'both' : input.scope
+  const ref = input.ref == null || input.ref === '' ? undefined : (typeof input.ref === 'string' ? input.ref.trim() : input.ref)
+  const range = input.range == null || (typeof input.range === 'string' && !input.range.trim()) ? undefined : input.range
+  const query = input.query ?? ''
+  const offset = input.offset ?? 0
   if (!['both', 'planner', 'executor'].includes(scope) || typeof query !== 'string' || query.length > 512 || (ref != null && !isEvidenceRef(ref)) || !isOffset(offset)) throw new Error('Invalid memory query or reference')
-  const limit = input.limit ?? 5, width = input.width ?? 1400
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 12 || !Number.isSafeInteger(width) || width < 1 || width > MAX_RECALL_CHARS) throw new Error('Invalid memory window')
+  const rawLimit = input.limit ?? 5, width = input.width ?? 1400
+  if (!Number.isSafeInteger(rawLimit) || rawLimit < 1 || !Number.isSafeInteger(width) || width < 1 || width > MAX_RECALL_CHARS) throw new Error('Invalid memory window')
+  const limit = Math.min(rawLimit, 12)
   const hits = []
   if (range !== undefined) {
     const { prefix, start, end } = parseRange(range)
@@ -100,32 +132,35 @@ function withNextOffset(hit, end = hit.length) {
 }
 
 export function recallEvidence(input, search, plannerEnd) {
-  const { range, refs, pages, query, scope, limit } = input
-  if (['ref', 'offset', 'end'].some(key => Object.hasOwn(input, key))) throw new Error('Use a reference range or the pages array, not a top-level ref, offset or end.')
+  const { range, refs, pages, query, scope, limit } = normalizeMemoryInput(input)
   if (range !== undefined) {
-    if ([refs, pages, query].some(value => value !== undefined)) throw new Error('Use range by itself, optionally with limit or scope.')
+    if ([refs, pages, query].some(value => value !== undefined)) {
+      throw new Error('Pass only one selector per orch_memory call: {"range":"x:25..x:28"} OR {"refs":["x:25","x:30"]} OR {"query":"keyword"} (optional: scope, limit). Do not combine range with refs, pages, or query.')
+    }
     const { prefix, start, end: rangeEnd } = parseRange(range)
-    const count = limit ?? MAX_RECALL_PAGES
-    if (!Number.isSafeInteger(count) || count < 1 || count > MAX_RECALL_PAGES) throw new Error(`Range limit must be 1 through ${MAX_RECALL_PAGES}.`)
+    const canonicalRange = `${prefix}:${start}..${prefix}:${rangeEnd}`
+    const rawCount = limit ?? MAX_RECALL_PAGES
+    if (!Number.isSafeInteger(rawCount) || rawCount < 1) throw new Error(`Range limit must be an integer from 1 through ${MAX_RECALL_PAGES}.`)
+    const count = Math.min(rawCount, MAX_RECALL_PAGES)
     const last = prefix === 'p' && Number.isSafeInteger(plannerEnd) ? Math.min(rangeEnd, plannerEnd) : rangeEnd
     if (last < start || (prefix === 'x' && scope === 'planner') || (prefix === 'p' && scope === 'executor')) return { records: [] }
     const width = Math.min(DEFAULT_EXCERPT_CHARS, Math.floor(MAX_RECALL_CHARS / Math.min(count, last - start + 1)))
     const windowEnd = prefix === 'p' ? Math.min(last, start + PLANNER_RANGE_SCAN - 1) : last
-    const hits = search({ scope, range, limit: count + 1, width })
+    const hits = search({ scope, range: canonicalRange, limit: count + 1, width })
     const next = hits.length > count ? Number(hits[count].ref.slice(2)) : windowEnd + 1
     return { records: hits.slice(0, count).map(hit => withNextOffset(hit)), ...(next <= last ? { nextRange: `${prefix}:${next}..${prefix}:${last}` } : {}) }
   }
-  if (refs === undefined && pages === undefined) return { records: search(input) }
-  if (query !== undefined || (refs !== undefined && !Array.isArray(refs)) || (pages !== undefined && !Array.isArray(pages))) throw new Error('Use refs and/or pages without a query.')
+  if (refs === undefined && pages === undefined) {
+    return { records: search({ ...(scope !== undefined ? { scope } : {}), ...(query !== undefined ? { query } : {}), ...(limit !== undefined ? { limit } : {}) }) }
+  }
+  if (query !== undefined || (refs !== undefined && !Array.isArray(refs)) || (pages !== undefined && !Array.isArray(pages))) {
+    throw new Error('Pass only one selector per orch_memory call: {"refs":["x:25","x:30"]} / {"pages":[{"ref":"x:25","offset":0}]} OR {"query":"keyword"}. Do not combine refs/pages with query.')
+  }
   const count = (refs?.length ?? 0) + (pages?.length ?? 0)
   if (count < 1 || count > MAX_RECALL_PAGES) throw new Error(`Request 1 through ${MAX_RECALL_PAGES} evidence pages per call.`)
   const selected = [...(refs ?? []).map(ref => ({ ref })), ...(pages ?? [])]
   if (selected.some(page => !page || !isEvidenceRef(page.ref) || (page.offset !== undefined && !isOffset(page.offset)) || (page.end !== undefined && (!isOffset(page.end) || page.end <= (page.offset ?? 0))))) {
     throw new Error('Each page needs a p: or x: reference, a nonnegative offset, and an optional end greater than offset.')
-  }
-  if (count === 1 && !selected[0].offset && selected[0].end === undefined) {
-    const { ref } = selected[0]
-    throw new Error(`Use range ${ref}..${ref} for one whole record; batch other known references in the same call.`)
   }
   const records = [], missing = []
   const budget = Math.floor(MAX_RECALL_CHARS / count)

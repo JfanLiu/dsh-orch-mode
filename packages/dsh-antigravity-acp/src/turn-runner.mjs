@@ -3,6 +3,7 @@ import { extractPromptBlocks } from './acp/attachments.mjs'
 import { buildLanguageDirective, detectConversationLanguage, localizedStatus } from './acp/language.mjs'
 import { createMcpHttpServer } from './acp/mcp-server.mjs'
 import { safeError } from './acp/protocol.mjs'
+import { createTranscriptUsageTracker } from './acp/usage.mjs'
 import { diag } from './log.mjs'
 
 const BATCH_SETTLE_MS = 12
@@ -276,7 +277,7 @@ export function createTurnRunner({
     const promptSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
     const prompt = state.prompt = {
       options, controller, signal: promptSignal, finished: false, detached: false, stopping: false,
-      forwarded: new Map(), receipts: new Map(), completedWork, beginToolWait: null, acpSessionId: null,
+      forwarded: new Map(), receipts: new Map(), completedWork, beginToolWait: null, acpSessionId: null, usageTracker: null,
       onAbort() {
         settlePendingTools(state, 'DSH turn aborted.')
         state.wake()
@@ -301,6 +302,12 @@ export function createTurnRunner({
       signal: promptSignal,
       prepareContent(id) {
         prompt.acpSessionId = id
+        const transcriptPath = bridge.transcriptPathFor?.(id) ?? null
+        prompt.usageTracker = transcriptPath
+          ? createTranscriptUsageTracker(transcriptPath, {
+              ...(typeof options.model === 'string' && options.model ? { model: options.model } : {}),
+            })
+          : null
         return options.prepareContent?.(id) ?? options.contentBlocks
       },
       onToolWaitReady(begin) { prompt.beginToolWait = begin },
@@ -695,6 +702,8 @@ export function createTurnRunner({
             if (!state.queue.length) await waitBatchSettle()
           }
           streamPrompt.signal.throwIfAborted()
+          const stepUsage = streamPrompt.usageTracker?.takeStepUsage()
+          if (stepUsage) yield { type: 'usage', usage: stepUsage }
           yieldedToolCall = true
           yield { type: 'finish', reason: { kind: 'tool-calls' } }
           return
@@ -713,7 +722,10 @@ export function createTurnRunner({
               'Antigravity asked to run tools, but normal-mode tool access is disabled (normalModeTools: false).')
           }
           yield* flushOpen()
-          if (item.result?.usage) yield { type: 'usage', usage: item.result.usage }
+          const finalUsage = streamPrompt.usageTracker
+            ? streamPrompt.usageTracker.reconcileFinal(item.result?.usage)
+            : item.result?.usage
+          if (finalUsage) yield { type: 'usage', usage: finalUsage }
           if (openIndex === 0) {
             diag(`ACP empty completion (${role}:${sessionId}); stopReason=${item.result?.stopReason}; no reasoning, text or tool call in this step`)
           }

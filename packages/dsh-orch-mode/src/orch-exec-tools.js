@@ -118,9 +118,29 @@ export function operatorBox({ agent, toolContext, allowedTools, access, signal }
     if (INTERNAL.some(k => Object.hasOwn(args, k))) {
       return failure('Not executed: use ordinary arguments only, without permission overrides or background execution.')
     }
+    if (name === 'orch_memory') {
+      for (const k of ['range', 'query', 'scope']) {
+        if (args[k] === null || (typeof args[k] === 'string' && args[k].trim() === '')) delete args[k]
+      }
+      for (const k of ['refs', 'pages']) {
+        if (args[k] === null || (Array.isArray(args[k]) && args[k].length === 0)) delete args[k]
+      }
+      if (args.limit === null) delete args.limit
+      if (Array.isArray(args.pages)) {
+        args.pages = args.pages.map(p => {
+          if (!p || typeof p !== 'object' || Array.isArray(p)) return p
+          const copy = { ...p }
+          if (copy.offset === null) delete copy.offset
+          if (copy.end === null) delete copy.end
+          return copy
+        })
+      }
+    }
     if (READ.has(name) || MUTATE.has(name)) {
       const key = SHELL.has(name) ? 'workdir' : name === 'glob' || name === 'grep' ? 'path' : 'file_path'
-      const path = args[key] ?? ((SHELL.has(name) || name === 'glob' || name === 'grep') ? '.' : undefined)
+      const hasDefaultDir = SHELL.has(name) || name === 'glob' || name === 'grep'
+      const rawPath = hasDefaultDir && typeof args[key] === 'string' && !args[key].trim() ? undefined : args[key]
+      const path = rawPath ?? (hasDefaultDir ? '.' : undefined)
       if (typeof path !== 'string' || !path || path.includes('\0')) return recoverableFailure('Not executed: expected a workspace path.')
       const cwd = directory.get(agent.session)
       if (!cwd) return failure('Not executed: the Session working directory is unavailable.')

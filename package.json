@@ -1,0 +1,12 @@
+{
+  "name": "dsh-orch-suite",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test packages/dsh-orch-mode/tests/*.test.mjs packages/dsh-antigravity-acp/tests/*.test.mjs",
+    "pack:release": "node scripts/pack-release.mjs"
+  },
+  "engines": {
+    "node": ">=24.9.0"
+  }
+}
