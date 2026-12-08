@@ -8,6 +8,11 @@ DSH providers work without another bundle. To use Antigravity in either role, se
 
 Native DSH and ACP planners can call `read`, `glob`, and `grep` directly under normal DSH permissions. File edits, writes, and shell commands still go through `orch_work`.
 
+## 0.1.9
+
+- **压缩死锁修复**：编排端压缩（`orch-compact`）的校验改为容错 —— 引文比较忽略空白与 Unicode 组合差异，引不上的单条引文直接丢弃而不再整单失败；handoff 不再要求保留档案里出现的每一个 `x:` 证据引用（编造引用仍然拒绝）；允许首个 `##` 标题前有一段说明；抽取结果兼容 ```json 围栏与首尾花括号截取；extract / verify 任一被拒时带失败原因重跑一次。解决长会话压缩长期 100% 失败、上下文持续超窗、每步只够跑一个工具调用的死循环。
+- 其余判定与流转保持原样：7 个 `##` 小节与顺序、空段检查、编造 `x:` 引用拒绝、图片 offload 与中止传播均未改动。
+
 ## 0.1.8
 
 - **Planner 只读策略与分工统计**：编排模型默认只读硬约束 —— 保留 `orch_work`、`orch_memory` 与只读工具，写入类工具（文件编辑/写入、shell）与外部 MCP 工具一律交由执行端经 `orch_work` 代跑；执行端统计细分 `plannerRead` / `plannerWrite` / `plannerBlocked` 并在状态卡展示。

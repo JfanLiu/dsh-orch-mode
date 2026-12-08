@@ -1,6 +1,6 @@
 # DeepSeek Harness：Orch 与 Antigravity ACP 安装说明
 
-这两个文件是独立的本地插件安装包。只用 DSH 原生模型做双模型编排，装 `dsh-orch-mode-0.1.8.tgz` 即可；要在普通对话或 Orch 中使用 Antigravity，再装 `dsh-antigravity-acp-0.1.8.tgz`。不需要 Codex 订阅插件，不需要自己构建。
+这两个文件是独立的本地插件安装包。只用 DSH 原生模型做双模型编排，装 `dsh-orch-mode-0.1.9.tgz` 即可；要在普通对话或 Orch 中使用 Antigravity，再装 `dsh-antigravity-acp-0.1.9.tgz`。不需要 Codex 订阅插件，不需要自己构建。
 
 ## 兼容性
 
@@ -8,7 +8,7 @@
 
 ## 安装
 
-先解压外层 ZIP；里面的 `.tgz` 不要再解压。打开 DSH 的「插件 → 添加插件」，填入 `dsh-orch-mode-0.1.8.tgz` 的绝对路径并安装。需要 Antigravity 时，再用同样方法安装 `dsh-antigravity-acp-0.1.8.tgz`。如果已经装过同名旧版，请用插件管理器移除同名包再安装这份，不要删除会话文件；原有 ACP 路径配置可先记下。
+先解压外层 ZIP；里面的 `.tgz` 不要再解压。打开 DSH 的「插件 → 添加插件」，填入 `dsh-orch-mode-0.1.9.tgz` 的绝对路径并安装。需要 Antigravity 时，再用同样方法安装 `dsh-antigravity-acp-0.1.9.tgz`。如果已经装过同名旧版，请用插件管理器移除同名包再安装这份，不要删除会话文件；原有 ACP 路径配置可先记下。
 
 Orch 安装后可直接选择 Orchestrator 模式。ACP 会先从 PATH 和 ~/.local/bin 查找官方 CLI；找不到时不会启动 Antigravity，也不会显示 ACP 模型。手动配置路径可覆盖自动查找。不要从别人的机器复制认证目录。
 

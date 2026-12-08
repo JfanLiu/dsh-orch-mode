@@ -72,23 +72,42 @@ function evidenceRefs(messages) {
   return refs
 }
 
+const COMPACTION_ATTEMPTS = 2
+
+/** Whitespace and Unicode-composition differences are not a fidelity failure. */
+const normalizeWording = value => String(value ?? '').normalize('NFC').replace(/\s+/gu, ' ').trim()
+
+/** Parse the extraction object, tolerating a ```json fence or a short preamble. */
+function parseJsonObject(text) {
+  const trimmed = String(text ?? '').trim()
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/iu)?.[1]
+  const start = trimmed.indexOf('{'), end = trimmed.lastIndexOf('}')
+  const candidates = [trimmed, fenced, start !== -1 && end > start ? trimmed.slice(start, end + 1) : undefined]
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue
+    try { return JSON.parse(candidate.trim()) } catch {}
+  }
+  throw new Error('Planner extraction did not return a complete JSON inventory')
+}
+
 function parseInventory(text, messages) {
-  let draft
-  try { draft = JSON.parse(text) } catch { throw new Error('Planner extraction did not return a complete JSON inventory') }
+  const draft = parseJsonObject(text)
   if (typeof draft?.facts !== 'string' || !draft.facts.trim() || !Array.isArray(draft.quotes)) {
     throw new Error('Planner extraction needs facts and a verbatim quote inventory')
   }
   const source = messages.filter(m => m.role === 'user' && ['user', 'compact-checkpoint'].includes(m.source.kind))
     .flatMap(m => m.content.filter(b => b.type === 'text' && b.text.trim()).map(b => b.text))
-  if ((source.length && !draft.quotes.length) || draft.quotes.some(q => typeof q !== 'string' || !q.trim() || !source.some(s => s.includes(q)))) {
-    throw new Error('Planner extraction omitted or misquoted the source wording')
-  }
-  return { facts: draft.facts, quotes: [...new Set(draft.quotes)] }
+  const supplied = draft.quotes.filter(q => typeof q === 'string' && q.trim())
+  if (source.length && !supplied.length) throw new Error('Planner extraction needs facts and a verbatim quote inventory')
+  // Keep only quotes that trace back to human wording; one rewording is dropped
+  // instead of failing the handoff, so quoting cannot block compaction by itself.
+  const verified = supplied.filter(q => source.some(s => normalizeWording(s).includes(normalizeWording(q))))
+  return { facts: draft.facts, quotes: [...new Set(verified)] }
 }
 
 function validateHandoff(text, refs, quotes) {
   const sections = [...text.matchAll(/^## ([^\r\n]+)$/gmu)]
-  if (sections.length !== headings.length || sections[0].index !== 0 || sections.some((match, i) => match[1].trim() !== headings[i])) {
+  if (sections.length !== headings.length || sections.some((match, i) => match[1].trim() !== headings[i])) {
     throw new Error('Planner handoff has missing, unexpected or out-of-order required sections')
   }
   let hasFacts = false
@@ -98,9 +117,11 @@ function validateHandoff(text, refs, quotes) {
     if (!/^(?:[-*]\s*)?\(none\)$/iu.test(body)) hasFacts = true
   }
   if (!hasFacts) throw new Error('Planner handoff contains no facts')
-  if (quotes.some(q => !text.includes(q))) throw new Error('Planner handoff lost verbatim user wording')
+  const wording = normalizeWording(text)
+  if (quotes.some(q => !wording.includes(normalizeWording(q)))) throw new Error('Planner handoff lost verbatim user wording')
   const kept = new Set(text.match(/\bx:\d+\b/gu) ?? [])
-  for (const ref of refs) if (!kept.has(ref)) throw new Error(`Planner handoff omitted executor evidence reference ${ref}`)
+  // A shorter handoff may cite fewer references than the archive holds; only
+  // references the planner never received are rejected.
   for (const ref of kept) if (!refs.has(ref)) throw new Error(`Planner handoff invented executor evidence reference ${ref}`)
   return text
 }
@@ -172,12 +193,27 @@ export function apply(ctx, config = {}, load = loadHostRuntime) {
         try { return await runPass(runtime, this.ctx, session, route, cap, prefix, prompt, signal, check) }
         catch (error) {
           throwIfAborted(signal)
-          if (error?.code === 'IMAGE_OFFLOAD_REQUIRED') throw new Error('Cannot verify planner history without its original images', { cause: error })
+          if (error?.code === 'IMAGE_OFFLOAD_REQUIRED') throw Object.assign(new Error('Cannot verify planner history without its original images', { cause: error }), { code: 'IMAGE_OFFLOAD_REQUIRED' })
           throw error
         }
       }
-      const { value: draft } = await pass(extract, text => parseInventory(text, input.messages))
-      const result = await pass(verify(draft), text => validateHandoff(text, refs, draft.quotes))
+      /** Retry a rejected pass once, telling the model exactly what failed. */
+      const passChecked = async (prompt, check) => {
+        let rejection
+        for (let attempt = 1; ; attempt++) {
+          const text = rejection === undefined
+            ? prompt
+            : `${prompt}\n\nYour previous attempt was rejected: ${rejection}\nReturn only the corrected result, following the required format exactly.`
+          try { return await pass(text, check) }
+          catch (error) {
+            throwIfAborted(signal)
+            if (error?.code === 'IMAGE_OFFLOAD_REQUIRED' || attempt >= COMPACTION_ATTEMPTS) throw error
+            rejection = error?.message ?? String(error)
+          }
+        }
+      }
+      const { value: draft } = await passChecked(extract, text => parseInventory(text, input.messages))
+      const result = await passChecked(verify(draft), text => validateHandoff(text, refs, draft.quotes))
       throwIfAborted(signal)
       return {
         summary: [{ type: 'text', text: result.value }], provider: route.provider, model: route.model,
