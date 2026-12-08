@@ -50,38 +50,77 @@ function hashText(text) {
 }
 
 /**
+ * Split a text into paragraph blocks on blank lines. A blank line inside a
+ * Markdown fenced code block (``` / ~~~) never splits a block; an unclosed
+ * fence keeps the remaining text as one block.
+ */
+function splitBlocks(text) {
+  const lines = String(text ?? '').split(/\r?\n/)
+  const blocks = []
+  let current = []
+  let fence = null
+  const flush = () => {
+    const value = current.join('\n').trim()
+    if (value) blocks.push(value)
+    current = []
+  }
+  for (const line of lines) {
+    if (fence) {
+      current.push(line)
+      const bare = line.trim()
+      if (bare.length >= 3 && (fence === '```' ? /^`+$/.test(bare) : /^~+$/.test(bare))) fence = null
+      continue
+    }
+    if (/^ {0,3}(```|~~~)/.test(line)) {
+      fence = line.trim().startsWith('```') ? '```' : '~~~'
+      current.push(line)
+      continue
+    }
+    if (!line.trim()) { flush(); continue }
+    current.push(line)
+  }
+  flush()
+  return blocks
+}
+
+/**
  * Extract the DSH system prompt from `messages` plus the one-shot `fallbackSystem`.
- * Duplicate blocks are collapsed precisely: a part identical to an earlier part
- * after whitespace normalization, or fully contained in one (in either
- * direction), is kept only once — the longer text wins when one contains the
- * other. Genuinely different parts (e.g. the Orchestrator POLICY_NOTICE) are all
- * preserved, joined with blank lines.
+ * Both sources are split into paragraph blocks (blank-line separated, never
+ * inside fenced code) and deduplicated block by block: a block identical to an
+ * earlier one after whitespace normalization, or fully contained in one (in
+ * either direction), is kept only once — the longer text wins on containment.
+ * Blocks that exist in only one copy (e.g. an inserted "## MCP resource
+ * servers" section) stay at their natural position, and genuinely distinct
+ * trailing notices (e.g. the Orchestrator POLICY_NOTICE) all survive.
  */
 export function extractSystemPrompt(messages, fallbackSystem) {
-  const parts = []
-  const push = text => {
-    const value = typeof text === 'string' ? text.trim() : ''
-    if (!value) return
-    const normalized = value.replace(/\s+/g, ' ')
-    for (const existing of parts) {
-      if (existing.normalized === normalized || existing.normalized.includes(normalized)) return
-      if (normalized.includes(existing.normalized)) {
-        existing.text = value
-        existing.normalized = normalized
-        return
+  const blocks = []
+  const pushText = text => {
+    if (typeof text !== 'string') return
+    let anchor = -1
+    for (const block of splitBlocks(text)) {
+      const normalized = block.replace(/\s+/g, ' ')
+      let matched = -1
+      for (let i = 0; i < blocks.length; i++) {
+        const existing = blocks[i].normalized
+        if (existing === normalized || existing.includes(normalized)) { matched = i; break }
+        if (normalized.includes(existing)) { blocks[i] = { text: block, normalized }; matched = i; break }
       }
+      if (matched >= 0) { anchor = matched; continue }
+      const at = anchor >= 0 ? anchor + 1 : blocks.length
+      blocks.splice(at, 0, { text: block, normalized })
+      anchor = at
     }
-    parts.push({ text: value, normalized })
   }
-  if (typeof fallbackSystem === 'string' && fallbackSystem.trim()) push(fallbackSystem)
+  pushText(fallbackSystem)
   for (const msg of messages ?? []) {
     if (msg?.role !== 'system') continue
-    if (typeof msg.content === 'string') push(msg.content)
+    if (typeof msg.content === 'string') pushText(msg.content)
     else if (Array.isArray(msg.content)) {
-      push(msg.content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n'))
+      pushText(msg.content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n'))
     }
   }
-  return parts.map(part => part.text).join('\n\n')
+  return blocks.map(block => block.text).join('\n\n')
 }
 
 /**
