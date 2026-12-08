@@ -71,16 +71,16 @@ jobs:
           unzip -l "release/acp-orch-${V}.zip"
           cat "release/acp-orch-${V}/SHA256SUMS.txt"
 
-      - name: Extract release notes from README
+      - name: Build release notes
         run: |
           V="${{ steps.tag.outputs.tag }}"
           V="${V#v}"
           node scripts/extract-release-notes.mjs "$V" > release-notes.md
           if [ -s release-notes.md ]; then
-            echo "README release notes extracted for $V:"
+            echo "Release notes built for $V:"
             cat release-notes.md
           else
-            echo "No README release notes for $V; falling back to --generate-notes"
+            echo "No release notes for $V; falling back to --generate-notes"
           fi
 
       - name: Create or update GitHub Release
