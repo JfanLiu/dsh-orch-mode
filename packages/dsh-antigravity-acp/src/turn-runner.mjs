@@ -49,17 +49,39 @@ function hashText(text) {
   return createHash('sha256').update(String(text ?? '')).digest('hex')
 }
 
-function extractSystemPrompt(messages, fallbackSystem) {
+/**
+ * Extract the DSH system prompt from `messages` plus the one-shot `fallbackSystem`.
+ * Duplicate blocks are collapsed precisely: a part identical to an earlier part
+ * after whitespace normalization, or fully contained in one (in either
+ * direction), is kept only once — the longer text wins when one contains the
+ * other. Genuinely different parts (e.g. the Orchestrator POLICY_NOTICE) are all
+ * preserved, joined with blank lines.
+ */
+export function extractSystemPrompt(messages, fallbackSystem) {
   const parts = []
-  if (typeof fallbackSystem === 'string' && fallbackSystem.trim()) parts.push(fallbackSystem.trim())
+  const push = text => {
+    const value = typeof text === 'string' ? text.trim() : ''
+    if (!value) return
+    const normalized = value.replace(/\s+/g, ' ')
+    for (const existing of parts) {
+      if (existing.normalized === normalized || existing.normalized.includes(normalized)) return
+      if (normalized.includes(existing.normalized)) {
+        existing.text = value
+        existing.normalized = normalized
+        return
+      }
+    }
+    parts.push({ text: value, normalized })
+  }
+  if (typeof fallbackSystem === 'string' && fallbackSystem.trim()) push(fallbackSystem)
   for (const msg of messages ?? []) {
     if (msg?.role !== 'system') continue
-    if (typeof msg.content === 'string') parts.push(msg.content)
+    if (typeof msg.content === 'string') push(msg.content)
     else if (Array.isArray(msg.content)) {
-      parts.push(msg.content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n'))
+      push(msg.content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n'))
     }
   }
-  return parts.filter(Boolean).join('\n\n')
+  return parts.map(part => part.text).join('\n\n')
 }
 
 /**

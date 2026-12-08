@@ -3,7 +3,7 @@ import { classifyFailure } from './orch-failover.js'
 import { randomUUID } from 'node:crypto'
 import { BlockAssembler, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { operatorBox, serviceOf } from './orch-exec-tools.js'
-import { ARCHIVE_CAP, PREVIEW_CAP, clipText as clip, formatHandoffAnswer, readable, operatorInput, operatorLabel, operatorEvidence } from './orch-exec-evidence.js'
+import { ARCHIVE_CAP, PREVIEW_CAP, clipText as clip, compactEvidenceRefs, dedupeReportsAgainstText, formatHandoffAnswer, readable, operatorInput, operatorLabel, operatorEvidence } from './orch-exec-evidence.js'
 import { admitDelegation, reportedUsage, textBlocks, userText, visibleText } from './orch-exec-replay.js'
 import { compactPortable, isCodexOrGptRoute, openPortableReplay, portableCut, portableTransport } from './orch-generic-executor.js'
 import { diag } from './log.js'
@@ -148,10 +148,16 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
   }
   const finish = async (status, text, details = {}) => {
     const handoff = await formatHandoffAnswer(text, archiveAnswer)
+    // Slim the handoff before it returns to the planner: drop report bodies that
+    // just restate the final answer, and collapse long consecutive evidence
+    // ref runs into a readable range (key refs stay listed individually).
+    const finalReports = dedupeReportsAgainstText(reports, handoff.text)
+    const evidence = compactEvidenceRefs(refs, [details?.failureRef, handoff.answerRef])
     const result = {
-      ...meta, status, text: handoff.text, iterations, toolCalls, refs: [...refs],
+      ...meta, status, text: handoff.text, iterations, toolCalls,
+      ...evidence,
       ...(handoff.answerRef ? { answerRef: handoff.answerRef } : {}),
-      ...details, ...(reports.length ? { reports: [...reports] } : {}),
+      ...details, ...(finalReports.length ? { reports: finalReports } : {}),
     }
     await emit({ type: 'finish', status, text: result.text, iterations, toolCalls, refs: result.refs })
     return result

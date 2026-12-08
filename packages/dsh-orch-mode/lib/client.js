@@ -2029,6 +2029,8 @@ window.__ModuleLoader__.load({
 			const status = typeof result?.status === "string" ? result.status : "";
 			const route = typeof result?.provider === "string" && typeof result?.model === "string" ? `${result.model} · ${result.provider}` : "";
 			const refs = [...new Set([result?.evidence, ...Array.isArray(result?.refs) ? result.refs : []].filter(validRef))].slice(0, 12);
+			const refsRange = typeof result?.refsRange === "string" && result.refsRange.trim() ? result.refsRange.trim() : "";
+			const refLabels = [...refs, ...refsRange ? [refsRange] : []];
 			const reports = Array.isArray(result?.reports) ? result.reports.filter((report) => typeof report?.summary === "string") : [];
 			const meta = [mode && label(t, MODES, mode), access && label(t, ACCESS, access)].filter(Boolean);
 			const rows = actionRows(activity?.events ?? []);
@@ -2083,9 +2085,9 @@ window.__ModuleLoader__.load({
 									]
 								}, index)),
 								reply ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchMarkdown, { text: reply }) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: t("orchExchangeEmpty") }),
-								!!refs.length && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+								!!refLabels.length && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 									className: "dshOrchEvidence",
-									children: evidenceLabel(t, refs.join(" · "))
+									children: evidenceLabel(t, refLabels.join(" · "))
 								})
 							]
 						})

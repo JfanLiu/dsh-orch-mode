@@ -1,9 +1,10 @@
 /**
  * Planner tool policy for Orchestrator sessions: `readonly` (default) hides and
- * rejects file-writing/command tools for the planner while `orch_work` /
- * `orch_memory` and read-only or interactive tools stay available; `full` keeps
- * the historical all-tools behavior. Shared by the native planner request gate,
- * the ACP planner MCP catalog, the execution fallback guard and the host RPC.
+ * rejects file-writing/command tools and external MCP tools for the planner while
+ * orch_work / orch_memory and DSH's own read-only or interactive tools stay
+ * available; `full` keeps the historical all-tools behavior. Shared by the native
+ * planner request gate, the ACP planner MCP catalog, the execution fallback guard
+ * and the host RPC.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
@@ -42,22 +43,38 @@ export function isPlannerBlockedTool(name) {
   return stripped !== raw && BLOCKED_TOOLS.has(stripped)
 }
 
-export function plannerBlockedErrorText(name) {
-  return `[Orchestrator read-only constraint] Direct call to "${name}" is blocked in readonly mode. Delegate file edits and shell commands via orch_work, or switch Planner Policy to Free mode.`
+// External MCP tools are projected by DSH as `mcp__<server>__<tool>` (or the
+// rare `mcp:<server>:<tool>`); the ACP loopback projects DSH's own session tools
+// as `mcp_dsh_orch_<tool>`, which is this plugin's server, never an external one.
+const EXTERNAL_MCP_PREFIX = /^mcp(?:__|:)/i
+
+/** Whether a tool name belongs to an external MCP server (not DSH's own tools). */
+export function isExternalMcpTool(name) {
+  const raw = String(name ?? '').trim()
+  if (!raw) return false
+  if (EXTERNAL_MCP_PREFIX.test(raw)) return true
+  // Defensive: a projected name that still carries an external prefix after
+  // stripping our loopback server stays classified as external.
+  const stripped = raw.replace(DSH_ORCH_MCP_PREFIX, '')
+  return stripped !== raw && EXTERNAL_MCP_PREFIX.test(stripped)
 }
 
-/** Remove blocked tools from a model-facing tool schema list. */
+export function plannerBlockedErrorText(name) {
+  return `[Orchestrator read-only constraint] Direct call to "${name}" is blocked in readonly mode. Delegate file edits, shell commands and external MCP tools via orch_work, or switch Planner Policy to Free mode.`
+}
+
+/** Remove blocked and external-MCP tools from a model-facing tool schema list. */
 export function filterPlannerTools(tools = []) {
   const kept = [], removed = []
   for (const tool of Array.isArray(tools) ? tools : []) {
     const name = tool?.name
-    if (typeof name === 'string' && isPlannerBlockedTool(name)) removed.push(name)
+    if (typeof name === 'string' && (isPlannerBlockedTool(name) || isExternalMcpTool(name))) removed.push(name)
     else kept.push(tool)
   }
   return { tools: kept, removed }
 }
 
-export const POLICY_NOTICE = '[Orchestrator read-only constraint active] The planner in this session is under a read-only hard constraint: file-writing and command-execution tools are hidden, and any direct call to them is rejected without running. Inspect freely (read/glob/grep and equivalents), plan, and answer the user directly, but route every edit, write, command, build or test through orch_work — the executor performs it there.'
+export const POLICY_NOTICE = '[Orchestrator read-only constraint active] The planner in this session is under a read-only hard constraint: file-writing, command-execution and external MCP tools are hidden, and any direct call to them is rejected without running. Inspect freely (read/glob/grep and equivalents), plan, and answer the user directly; route every edit, write, command, external tool call, build or test through orch_work — the executor performs it there.'
 
 const noticeText = message => typeof message?.content === 'string' ? message.content
   : Array.isArray(message?.content)

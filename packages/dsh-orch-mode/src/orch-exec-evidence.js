@@ -84,6 +84,76 @@ export async function formatHandoffAnswer(rawText, archiveAnswer) {
   }
 }
 
+const normalizedOverlap = s => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').trim()
+function bigramsOf(text) {
+  const grams = new Set()
+  for (let i = 0; i < text.length - 1; i++) grams.add(text.slice(i, i + 2))
+  return grams
+}
+
+/**
+ * Drop report bodies that duplicate the final handoff text. A report summary
+ * counts as redundant when it equals the text, is fully contained in it (in
+ * either direction), or overlaps it in character-bigram similarity; such a
+ * report keeps only its non-duplicated metadata (ref, question). Distinct
+ * summaries pass through untouched.
+ */
+export function dedupeReportsAgainstText(reports = [], text = '') {
+  if (!Array.isArray(reports) || !reports.length || typeof text !== 'string') return reports
+  const textNorm = normalizedOverlap(text)
+  if (!textNorm) return reports
+  const textGrams = bigramsOf(textNorm)
+  const redundant = summary => {
+    const norm = normalizedOverlap(summary)
+    if (!norm) return false
+    if (textNorm === norm || textNorm.includes(norm) || norm.includes(textNorm)) return true
+    if (norm.length < 40 || textGrams.size < 20) return false
+    const grams = bigramsOf(norm)
+    if (grams.size < 8) return false
+    let hits = 0
+    for (const gram of grams) if (textGrams.has(gram)) hits++
+    return hits / grams.size >= 0.8
+  }
+  const kept = []
+  for (const report of reports) {
+    const summary = typeof report?.summary === 'string' ? report.summary : ''
+    if (!redundant(summary)) { kept.push(report); continue }
+    const trimmed = {
+      ...(typeof report.ref === 'string' && report.ref ? { ref: report.ref } : {}),
+      ...(typeof report.question === 'string' && report.question.trim() ? { question: report.question } : {}),
+    }
+    if (Object.keys(trimmed).length) kept.push(trimmed)
+  }
+  return kept
+}
+
+/**
+ * Compact a long evidence-ref list for the planner handoff: runs of three or
+ * more consecutive refs collapse into refsRange entries (e.g. "x:209..x:241"),
+ * while short runs and the requested key refs (failures, the archived answer)
+ * stay individually listed. orch_memory reads any range, so nothing is lost.
+ */
+export function compactEvidenceRefs(refs = [], keep = []) {
+  const unique = [...new Set((Array.isArray(refs) ? refs : []).filter(r => /^x:\d{1,12}$/.test(r)))]
+  if (unique.length <= 8) return { refs: unique }
+  const keepSet = new Set((Array.isArray(keep) ? keep : []).filter(r => typeof r === 'string'))
+  const nums = unique.map(r => Number(r.slice(2))).sort((a, b) => a - b)
+  const runs = []
+  for (const n of nums) {
+    const last = runs.at(-1)
+    if (last && n === last.end + 1) last.end = n
+    else runs.push({ start: n, end: n })
+  }
+  const ranges = [], singles = []
+  for (const run of runs) {
+    if (run.end - run.start >= 2) ranges.push(`x:${run.start}..x:${run.end}`)
+    else for (let n = run.start; n <= run.end; n++) singles.push(`x:${n}`)
+  }
+  const refsRange = ranges.join(', ')
+  const kept = [...new Set([...singles, ...unique.filter(r => keepSet.has(r))])]
+  return { refs: kept, ...(refsRange ? { refsRange } : {}) }
+}
+
 export function operatorInput(call) {
   const a = argsOf(call)
   const value = isShell(call) ? a.command : ['grep', 'glob'].includes(call.name) ? a.pattern : ['read', 'write', 'edit'].includes(call.name) ? a.file_path : undefined

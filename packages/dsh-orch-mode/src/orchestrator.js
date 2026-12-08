@@ -1,7 +1,7 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { runOrchExecution } from './orch-exec.js'
 import { MAX_RECALL_PAGES, recallEvidence } from './orch-memory.js'
-import { isPlannerBlockedTool, plannerBlockedErrorText } from './orch-policy.js'
+import { isExternalMcpTool, isPlannerBlockedTool, plannerBlockedErrorText } from './orch-policy.js'
 
 const PLANNER_META_TOOLS = new Set(['orch_work', 'orch_memory'])
 
@@ -23,7 +23,7 @@ export function wrapPlannerToolExecution(registry, host) {
         allowedCalls.push(call)
         continue
       }
-      const isWrite = isPlannerBlockedTool(name)
+      const isWrite = isPlannerBlockedTool(name) || isExternalMcpTool(name)
       if (readonly && isWrite) {
         try { host.recordPlannerStat?.(session, 'plannerBlocked', 1) } catch {}
         blockedById.set(call.id, {

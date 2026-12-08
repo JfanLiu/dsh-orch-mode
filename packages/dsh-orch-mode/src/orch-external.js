@@ -1,7 +1,7 @@
 import { classifyFailure } from './orch-failover.js'
 import { randomUUID } from 'node:crypto'
 import { operatorBox, serviceOf } from './orch-exec-tools.js'
-import { ARCHIVE_CAP, formatHandoffAnswer, operatorEvidence, operatorInput, operatorLabel, readable } from './orch-exec-evidence.js'
+import { ARCHIVE_CAP, compactEvidenceRefs, dedupeReportsAgainstText, formatHandoffAnswer, operatorEvidence, operatorInput, operatorLabel, readable } from './orch-exec-evidence.js'
 import { executorId } from './orch-executor.js'
 import { throwIfAborted } from './orch-abort.js'
 
@@ -172,14 +172,20 @@ export async function runExternalExecutor(entry, request, executionKey) {
   const iterations = Number.isSafeInteger(result?.iterations) ? Math.max(0, Math.min(result.iterations, limits.maxIterations)) : 0
   const reports = Array.isArray(result?.reports) ? result.reports.slice(0, 4).flatMap(report => typeof report?.summary === 'string'
     ? [{ summary: readable(report.summary, 1000), ...(typeof report.question === 'string' ? { question: readable(report.question, 300) } : {}), ...(refs.has(report.ref) ? { ref: report.ref } : {}) }] : []) : []
+  // Slim the handoff before it returns to the planner: drop report bodies that
+  // just restate the final answer, and collapse long consecutive evidence ref
+  // runs into a readable range (the failure and answer refs stay listed).
+  const finalReports = dedupeReportsAgainstText(reports, text)
+  const failureRef = refs.has(result?.failureRef) ? result.failureRef : undefined
+  const evidence = compactEvidenceRefs([...refs], [failureRef, handoff.answerRef])
   const limitReason = deadline.aborted ? 'timeout' : toolHit ? 'tools'
     : status === 'limited' && ['timeout', 'tools', 'iterations', 'checkpoint'].includes(result?.limitReason) ? result.limitReason : undefined
-  record({ type: 'finish', status, text, iterations, toolCalls: count, refs: [...refs] })
-  return { role: 'executor', runId, mode, provider, model, status, text, iterations, toolCalls: count, refs: [...refs],
+  record({ type: 'finish', status, text, iterations, toolCalls: count, refs: evidence.refs })
+  return { role: 'executor', runId, mode, provider, model, status, text, iterations, toolCalls: count, ...evidence,
     ...(handoff.answerRef ? { answerRef: handoff.answerRef } : {}),
-    ...(reports.length ? { reports } : {}), ...(result?.retryable === true && status === 'error' ? { retryable: true } : {}),
+    ...(finalReports.length ? { reports: finalReports } : {}), ...(result?.retryable === true && status === 'error' ? { retryable: true } : {}),
     ...(typeof result?.failureKind === 'string' ? { failureKind: result.failureKind } : {}),
-    ...(refs.has(result?.failureRef) ? { failureRef: result.failureRef } : {}),
+    ...(failureRef ? { failureRef } : {}),
     ...(['error', 'limited'].includes(status) && typeof result?.failureCode === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(result.failureCode)
       ? { failureCode: result.failureCode } : {}), ...(limitReason ? { limitReason } : {}) }
 }
