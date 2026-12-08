@@ -1,0 +1,96 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g. v0.1.9). Defaults to the pushed tag, or the package version when dispatched from a branch.'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history incl. tags)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            case "$GITHUB_REF" in
+              refs/tags/*) TAG="${GITHUB_REF#refs/tags/}" ;;
+              *) TAG="v$(node -p "require('./packages/dsh-orch-mode/package.json').version")" ;;
+            esac
+          fi
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::Refusing to release unexpected tag '$TAG'"; exit 1 ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG"
+
+      - name: Verify tag version matches package versions
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          V="${TAG#v}"
+          A="$(node -p "require('./packages/dsh-orch-mode/package.json').version")"
+          B="$(node -p "require('./packages/dsh-antigravity-acp/package.json').version")"
+          if [ "$V" != "$A" ] || [ "$V" != "$B" ]; then
+            echo "::error::Tag $TAG does not match package versions (dsh-orch-mode=$A, dsh-antigravity-acp=$B)"
+            exit 1
+          fi
+          echo "Version parity OK: $TAG = $A = $B"
+
+      - name: Pack release bundle
+        run: node scripts/pack-release.mjs
+
+      - name: Zip release bundle
+        run: |
+          V="${{ steps.tag.outputs.tag }}"
+          V="${V#v}"
+          cd "release/acp-orch-${V}"
+          zip -r "../acp-orch-${V}.zip" .
+          cd ../..
+          unzip -l "release/acp-orch-${V}.zip"
+          cat "release/acp-orch-${V}/SHA256SUMS.txt"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          V="${TAG#v}"
+          DIR="release/acp-orch-${V}"
+          NOTES="$(git tag -l --format='%(contents)' "$TAG")"
+          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            if [ -n "$NOTES" ]; then
+              printf '%s\n' "$NOTES" > release-notes.md
+              gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" --notes-file release-notes.md
+            else
+              gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes
+            fi
+          fi
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" \
+            "release/acp-orch-${V}.zip" \
+            "$DIR/dsh-orch-mode-${V}.tgz" \
+            "$DIR/dsh-antigravity-acp-${V}.tgz" \
+            "$DIR/SHA256SUMS.txt" \
+            --clobber
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json tagName,assets --jq '{tag: .tagName, assets: [.assets[].name]}'

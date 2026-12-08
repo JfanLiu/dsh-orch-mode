@@ -14,6 +14,8 @@ Ordinary chats and the optional Orch plugin can use ACP. The watchdog allows 90 
 
 When Antigravity stops waiting for a pending Orch delegation, the DSH operation stays in its existing turn and permission scope; its actual result is sent back instead of replaying the delegation. The plugin does not change the official client's per-request MCP deadline.
 
+Version 0.1.8: the planner system prompt is deduplicated at paragraph level before it is sent to Antigravity. DSH's one-shot system field and the history system messages usually differ only by a middle-inserted section (for example `## MCP resource servers`); shared paragraphs now collapse to a single copy, blank lines inside fenced code blocks never break a paragraph, and independent trailing notices (such as the read-only constraint) are preserved.
+
 Version 0.1.7: when Antigravity finishes a turn (`stopReason=end_turn`) with an empty completion (no reasoning, text, or tool call), the turn runner automatically performs one silent continuation retry on the confirmed ACP session and merges any reported usage before returning.
 
 Version 0.1.6: intermediate tool-call steps (both Orch Planner and Orch Executor, as well as Normal mode) stream live per-step token and cache-read usage incrementally from the active Antigravity session's local `transcript.jsonl`, preserving completed step usage across mid-turn cancellations or timeouts and reconciling exact remainder counts against `result.usage` when the turn finishes.

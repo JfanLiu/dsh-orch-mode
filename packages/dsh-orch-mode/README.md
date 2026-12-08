@@ -8,6 +8,13 @@ DSH providers work without another bundle. To use Antigravity in either role, se
 
 Native DSH and ACP planners can call `read`, `glob`, and `grep` directly under normal DSH permissions. File edits, writes, and shell commands still go through `orch_work`.
 
+## 0.1.8
+
+- **Planner 只读策略与分工统计**：编排模型默认只读硬约束 —— 保留 `orch_work`、`orch_memory` 与只读工具，写入类工具（文件编辑/写入、shell）与外部 MCP 工具一律交由执行端经 `orch_work` 代跑；执行端统计细分 `plannerRead` / `plannerWrite` / `plannerBlocked` 并在状态卡展示。
+- **冻结请求与中止修复**：不再对 DSH 冻结（`Object.freeze`）的 planner 请求做原地字段改写，修复 `Cannot assign to read only property` 崩溃；中止/超时原因统一归一化。
+- **`orch_work` 载荷瘦身**：执行报告与正文重复的段落自动折叠为引用，连续证据引用压缩为 `refsRange` 区间（如 `x:209..x:241`，`orch_memory` 可原样读取），工作卡同步渲染区间。
+- **自动化发布**：新增 `.github/workflows/release.yml`，推送 `v*` 标签自动校验版本一致性、打包、生成 ZIP 并发布 GitHub Release（含 SHA256SUMS）。
+
 ## 0.1.7
 
 - **原生执行模型输出预算修复**：仅在委派 `maxTokens`（`outputCap`）或模型 `defaultMaxTokens` 为明确正整数时配置输出预算；仅有 `contextWindow`（如 800,000）不再合成并下发 `maxTokens`，由模型提供方处理默认值。已配置预算与摘要压缩显式请求的 16,384 token 仍受 `max(1, floor(contextWindow / 2))` 上限约束；未配置预算时保留独立的压缩预留空间。
