@@ -71,6 +71,18 @@ jobs:
           unzip -l "release/acp-orch-${V}.zip"
           cat "release/acp-orch-${V}/SHA256SUMS.txt"
 
+      - name: Extract release notes from README
+        run: |
+          V="${{ steps.tag.outputs.tag }}"
+          V="${V#v}"
+          node scripts/extract-release-notes.mjs "$V" > release-notes.md
+          if [ -s release-notes.md ]; then
+            echo "README release notes extracted for $V:"
+            cat release-notes.md
+          else
+            echo "No README release notes for $V; falling back to --generate-notes"
+          fi
+
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -78,14 +90,15 @@ jobs:
         run: |
           V="${TAG#v}"
           DIR="release/acp-orch-${V}"
-          NOTES="$(git tag -l --format='%(contents)' "$TAG")"
-          if ! gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            if [ -n "$NOTES" ]; then
-              printf '%s\n' "$NOTES" > release-notes.md
-              gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" --notes-file release-notes.md
-            else
-              gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $TAG already exists; refreshing notes and assets"
+            if [ -s release-notes.md ]; then
+              gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file release-notes.md
             fi
+          elif [ -s release-notes.md ]; then
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes
           fi
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" \
             "release/acp-orch-${V}.zip" \
