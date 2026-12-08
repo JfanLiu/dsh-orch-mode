@@ -1,3 +1,5 @@
+import { throwIfAborted } from './orch-abort.js'
+
 /** Inline operators are a subset of the *outer step's* admitted DSH tools. */
 const READ = new Set(['read', 'glob', 'grep'])
 const SHELL = new Set(['bash', 'pwsh'])
@@ -100,7 +102,7 @@ export function operatorBox({ agent, toolContext, allowedTools, access, signal }
   async function execute(call) {
     const name = call.name
     if (name === REPORT_NAME && canReport()) {
-      signal.throwIfAborted()
+      throwIfAborted(signal)
       let report
       try { report = JSON.parse(call.arguments) } catch { return recoverableFailure('Not executed: the report was not valid JSON.') }
       const summary = typeof report?.summary === 'string' ? report.summary.trim().slice(0, 2000) : ''
@@ -159,7 +161,7 @@ export function operatorBox({ agent, toolContext, allowedTools, access, signal }
     }
     // No synthetic permission request: rc.5 resolves standing access for this
     // same Agent inside each native tool, with pre-execute policy and guards intact.
-    signal.throwIfAborted()
+    throwIfAborted(signal)
     const batch = await registry.execute({ agent, signal, toolSet: admitted, calls: [{ ...call, arguments: JSON.stringify(args) }], maxParallelToolCalls: 1 })
     const answer = batch.results?.[0]
     if (batch.results?.length !== 1 || answer?.callId !== call.id || !Array.isArray(answer.result?.content)) {

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join } from 'node:path'
+import { throwIfAborted } from './orch-abort.js'
 
 export const name = 'dsh-orch-mode/orch-compact'
 export const inject = ['llm', 'tokenMeter', 'sessions', 'dshOrchMode']
@@ -113,7 +114,7 @@ function reportedUsage(u) {
 }
 
 async function runPass(runtime, ctx, session, route, policyMax, prefix, prompt, signal, check) {
-  signal?.throwIfAborted()
+  throwIfAborted(signal)
   const { provider, model, reasoningEffort, temperature } = route
   const config = { provider, model, ...(reasoningEffort === undefined ? {} : { reasoningEffort }), ...(temperature === undefined ? {} : { temperature }) }
   const prepared = await ctx.llm.prepareCall(config, signal, (controls, info) => {
@@ -122,7 +123,7 @@ async function runPass(runtime, ctx, session, route, policyMax, prefix, prompt, 
   })
   const instruction = Object.freeze({ role: 'user', content: Object.freeze([Object.freeze({ type: 'text', text: prompt })]) })
   const options = { ...prepared.config, ...prefix, messages: [...prefix.messages, instruction], purpose: 'compaction', sessionId: session.id, signal }
-  signal?.throwIfAborted()
+  throwIfAborted(signal)
   const assembler = new runtime.BlockAssembler(), requestId = randomUUID()
   let usage = null, finish, invalid, outcome = 'error'
   try {
@@ -134,7 +135,7 @@ async function runPass(runtime, ctx, session, route, policyMax, prefix, prompt, 
       if ((type !== undefined && type !== 'text' && type !== 'reasoning') || chunk.type === 'tool-call-delta') invalid ??= `unsupported output (${type ?? 'tool-call'})`
       if (!invalid) { try { assembler.push(chunk) } catch { invalid = 'unsupported stream chunk' } }
     }
-    signal?.throwIfAborted()
+    throwIfAborted(signal)
     if (finish?.kind === 'aborted' || finish?.kind === 'error') { if (finish.kind === 'aborted') outcome = 'aborted'; throw runtime.LlmError.fromFailure(finish.failure) }
     if (finish?.kind === 'max-tokens') throw new Error('Planner compaction truncated at the output cap')
     if (finish?.kind !== 'stop' || invalid) throw new Error(`Incomplete planner compaction: ${invalid ?? finish?.kind ?? 'missing finish marker'}`)
@@ -170,14 +171,14 @@ export function apply(ctx, config = {}, load = loadHostRuntime) {
       const pass = async (prompt, check) => {
         try { return await runPass(runtime, this.ctx, session, route, cap, prefix, prompt, signal, check) }
         catch (error) {
-          signal?.throwIfAborted()
+          throwIfAborted(signal)
           if (error?.code === 'IMAGE_OFFLOAD_REQUIRED') throw new Error('Cannot verify planner history without its original images', { cause: error })
           throw error
         }
       }
       const { value: draft } = await pass(extract, text => parseInventory(text, input.messages))
       const result = await pass(verify(draft), text => validateHandoff(text, refs, draft.quotes))
-      signal?.throwIfAborted()
+      throwIfAborted(signal)
       return {
         summary: [{ type: 'text', text: result.value }], provider: route.provider, model: route.model,
         ...(result.maxTokens === undefined ? {} : { maxTokens: result.maxTokens }),

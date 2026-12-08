@@ -5,6 +5,7 @@ import { createMcpHttpServer } from './acp/mcp-server.mjs'
 import { safeError } from './acp/protocol.mjs'
 import { createTranscriptUsageTracker } from './acp/usage.mjs'
 import { diag } from './log.mjs'
+import { throwIfAborted } from './abort.mjs'
 
 const BATCH_SETTLE_MS = 12
 const MEMORY_SECTION_RE = /^(#{1,3})\s+(Project memory|Global memory)\b/i
@@ -452,7 +453,7 @@ export function createTurnRunner({
     signal,
   }) {
     if (!sessionId) throw safeError('ACP_ARGUMENT', 'Missing sessionId for stateful ACP turn.')
-    signal?.throwIfAborted()
+    throwIfAborted(signal)
     const key = `${role}:${sessionId}`
     // Orch roles keep their tool wiring; ordinary conversations can opt out.
     const exposeTools = role !== 'normal' || normalModeTools === true
@@ -520,7 +521,13 @@ export function createTurnRunner({
     }
     state.cursor = nonSys.length
 
-    if (!state.prompt) {
+    // A cancelled DSH turn leaves its prompt behind with an already-aborted
+    // signal. Reusing it would rethrow the previous cancellation reason (DSH
+    // aborts with a plain `{ kind: 'user' }` object, which reaches the session
+    // log as "[object Object]") instead of prompting the model, so a dead prompt
+    // is discarded and the turn starts a fresh one.
+    if (!state.prompt || state.prompt.signal.aborted) {
+      if (state.prompt) discardPrompt(state)
       const supportsImage = bridge.getCachedCatalog?.()?.capabilities?.image !== false
       let rawBlocks = await extractPromptBlocks(incomingUserBlocks, { attachments, supportsImage })
       const retry = !rawBlocks.length ? state.retryPrompt : null
@@ -679,8 +686,8 @@ export function createTurnRunner({
 
     try {
       while (true) {
-        signal?.throwIfAborted()
-        streamPrompt.signal.throwIfAborted()
+        throwIfAborted(signal)
+        throwIfAborted(streamPrompt.signal)
         if (streamPrompt.detached) {
           resumeDetachedPrompt()
           continue
@@ -718,7 +725,7 @@ export function createTurnRunner({
             yield* emitToolCall(state.queue.shift())
             if (!state.queue.length) await waitBatchSettle()
           }
-          streamPrompt.signal.throwIfAborted()
+          throwIfAborted(streamPrompt.signal)
           const stepUsage = mergeTokenUsage(carryUsage, streamPrompt.usageTracker?.takeStepUsage())
           carryUsage = null
           if (stepUsage) yield { type: 'usage', usage: stepUsage }

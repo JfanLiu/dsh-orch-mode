@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { buildCandidateQueue, classifyFailure, healthRecord } from './orch-failover.js'
 import { executorRoute } from './orch-executor.js'
 import { withSpeedModeIterable } from './orch-speed.js'
+import { throwIfAborted } from './orch-abort.js'
 
 const substantive = chunk => chunk?.type === 'tool-call-delta'
   || (chunk?.type === 'block-start' && chunk.blockType === 'tool-call')
@@ -50,7 +51,7 @@ export function createPlannerPool(ctx, host) {
     const attempts = queue.skipped.map(item => ({ id: item.id, skipped: true, reason: item.reason }))
     let lastFailure
     const sync = async (candidate, failure, preselected = false) => {
-      request.signal.throwIfAborted()
+      throwIfAborted(request.signal)
       await host.syncPlanner(session, agent, candidate, context.catalog)
       if (candidate.id !== activeId) {
         db.setFailover('planner', { from: activeId, to: candidate.id, reason: failure?.message ?? lastFailure?.message ?? 'Active planner unavailable',
@@ -58,7 +59,7 @@ export function createPlannerPool(ctx, host) {
       }
     }
     for (let index = 0; index < queue.candidates.length; index++) {
-      request.signal.throwIfAborted()
+      throwIfAborted(request.signal)
       const candidate = queue.candidates[index]
       let committed = false, finish = false, failed = false, buffer = [], usage
       const fail = async raw => {
@@ -80,7 +81,7 @@ export function createPlannerPool(ctx, host) {
       }
       try {
         for await (const chunk of candidateStream(candidate, request, context)) {
-          request.signal.throwIfAborted()
+          throwIfAborted(request.signal)
           if (chunk.type === 'usage') usage = chunk.usage
           const badFinish = chunk.type === 'finish' && (chunk.reason?.kind === 'error' || chunk.reason?.failure)
           if (badFinish) {
@@ -117,19 +118,36 @@ export function createPlannerPool(ctx, host) {
     yield { type: 'finish', reason: { kind: 'error', failure: { code: 'POOL_EXHAUSTED', failureKind: 'pool_exhausted',
       message: `Planner pool exhausted: ${attempts.map(a => `${a.id}: ${a.reason}`).join('; ')}` } } }
   }
+  // DSH freezes every model request (`Object.freeze` in dsh-agent-loop, plus
+  // `deepFreeze` inside dsh-llm) and the `llm/stream` waterfall's `next()` takes
+  // no arguments, so a policy-gated request can never be applied in place: the
+  // write throws `Cannot assign to read only property 'tools'`. Re-dispatch the
+  // gated options through the same waterfall instead. The ALS guard keeps this
+  // middleware out of the inner pass, every other middleware still sees the
+  // gated tools/messages, and the caller's frozen request stays untouched.
+  async function* reissue(target, next) {
+    const llm = service('llm')
+    if (!llm || typeof llm.stream !== 'function') { yield* next(); return }
+    const iterator = await internal.run(true, async () => llm.stream(target)[Symbol.asyncIterator]())
+    try {
+      while (true) {
+        const item = await internal.run(true, () => iterator.next())
+        if (item.done) return
+        yield item.value
+      }
+    } finally { await internal.run(true, () => iterator.return?.()) }
+  }
+
   return (request, next) => {
     if (internal.getStore() || request?.__orchPlannerManaged) return next()
     const gated = host.applyPlannerPolicy?.(request)
-    if (gated && gated !== request) {
-      request.tools = gated.tools
-      request.messages = gated.messages
-    }
-    const context = host.plannerContext(request)
-    if (context) return run(request, context)
-    const singleSpeed = host.plannerSpeedMode?.(request)
-    if (singleSpeed?.speedMode) {
-      return withSpeedModeIterable(singleSpeed.route, singleSpeed.speedMode, () => next())
-    }
-    return next()
+    const target = gated && gated !== request ? gated : request
+    const context = host.plannerContext(target)
+    if (context) return run(target, context)
+    const singleSpeed = host.plannerSpeedMode?.(target)
+    const dispatch = target === request ? next : () => reissue(target, next)
+    return singleSpeed?.speedMode
+      ? withSpeedModeIterable(singleSpeed.route, singleSpeed.speedMode, dispatch)
+      : dispatch()
   }
 }

@@ -10,6 +10,7 @@ import { createExecutorCatalog, executorId, executorRoute } from './orch-executo
 import { buildUsageSeries, createPlannerMeter, humanDelta, ORCH_PRESET, searchBoth } from './orch-memory.js'
 import { normalizeSpeedMode, speedModesForRoute } from './orch-speed.js'
 import { appendPolicyNotice, createPolicyDefaults, filterPlannerTools, normalizePolicyMode } from './orch-policy.js'
+import { throwIfAborted } from './orch-abort.js'
 
 const fault = (code, message) => Object.assign(new Error(message), { code })
 export const OPERATORS = Object.freeze(['read', 'glob', 'grep', 'edit', 'write', 'bash', 'pwsh'])
@@ -174,9 +175,12 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
   const applyPlannerPolicy = request => {
     const policy = plannerPolicyForRequest(request)
     if (policy?.mode !== 'readonly') return request
-    const filtered = Array.isArray(request.tools) ? filterPlannerTools(request.tools).tools : request.tools
+    const filtered = Array.isArray(request.tools) ? filterPlannerTools(request.tools) : { tools: request.tools, removed: [] }
     const messages = Array.isArray(request.messages) ? appendPolicyNotice(request.messages) : request.messages
-    return { ...request, tools: filtered, messages }
+    // Returning the identical object means "nothing to gate"; the stream
+    // middleware only re-dispatches when the policy actually changed something.
+    if (!filtered.removed.length && messages === request.messages) return request
+    return { ...request, tools: filtered.tools, messages }
   }
   const recordPlannerStat = (session, field, delta = 1) => {
     if (!attached(session)) return 0
@@ -326,7 +330,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         ...(typeof payload.reasoningEffort === 'string' && payload.reasoningEffort ? { reasoningEffort: payload.reasoningEffort } : {}),
       }
       if (typeof service?.resolveCallConfig === 'function') await service.resolveCallConfig(next, signal)
-      signal?.throwIfAborted?.()
+      throwIfAborted(signal)
     } else if (payload.model !== 'dsh' && (payload.model != null || payload.provider != null || payload.nativeModel != null || payload.reasoningEffort !== undefined)) {
       throw fault('invalid-input', 'The native planner route is missing or invalid')
     }
@@ -448,7 +452,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       if (['assistant/attempt', 'assistant/message', 'tool/call', 'turn/end', 'step/end'].includes(event.type)) plannerRunning.delete(session)
     },
     async rpc(endpoint, payload, signal) {
-      signal?.throwIfAborted?.()
+      throwIfAborted(signal)
       const id = payload?.sessionId
       if (typeof id !== 'string' || !id || id.length > 512) {
         return { ok: false, error: { code: 'invalid-input', message: 'Missing session', details: { issues: [] } } }
@@ -485,7 +489,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
             db.clearRouteHealth(role, payload.id)
             if (payload.restorePrimary === true) {
               await directory.refresh()
-              signal?.throwIfAborted?.()
+              throwIfAborted(signal)
               const primary = effectivePool(db, role).entries[0]
               if (primary) {
                 db.clearRouteHealth(role, primary.id)
@@ -498,7 +502,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         }
         if (endpoint === 'orch/select' && payload.role !== 'planner' && catalog().some(m => m.id === payload.model)) void directory.refresh()
         else await directory.refresh(endpoint === 'orch/state' && payload.retryCatalog === true)
-        signal?.throwIfAborted?.()
+        throwIfAborted(signal)
         if (endpoint === 'orch/select' && payload.role === 'planner') {
           return { ok: true, value: await selectPlanner(session, agent, payload, signal) }
         }
@@ -506,7 +510,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         const list = catalog(), picked = selection(storeFor(session), list, session, agent)
         const pending = list.some(m => m.id === picked && !m.external) ? resolveCapabilities(executorRoute(picked)) : undefined
         if (endpoint === 'orch/configure' && payload.role === 'executor') await waitBriefly(pending)
-        if (endpoint === 'orch/configure') signal?.throwIfAborted?.()
+        if (endpoint === 'orch/configure') throwIfAborted(signal)
         return { ok: true, value: endpoint === 'orch/configure' ? configure(session, agent, payload) : state(session, agent) }
       } catch (e) {
         const exposed = e?.code?.startsWith?.('orch-') || ['invalid-input', 'unavailable'].includes(e?.code)
@@ -524,7 +528,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       const { agent, signal } = toolContext, session = requireSession(agent.session), db = storeFor(session)
       if (sessionsBusy.has(session.id)) throw fault('orch-busy', 'An execution already owns this session')
       if (!catalog().some(m => m.id === db.selection() && m.external)) await directory.refresh()
-      signal?.throwIfAborted?.()
+      throwIfAborted(signal)
       if (sessionsBusy.has(session.id)) throw fault('orch-busy', 'An execution already owns this session')
       const list = catalog(), picked = selection(db, list, session, agent), route = executorRoute(picked), { provider, model } = route
       const chosen = list.find(m => m.id === picked)
@@ -581,7 +585,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         const attempts = queue.skipped.map(item => ({ id: item.id, skipped: true, reason: item.reason }))
         let confirmedTools = 0, lastFailure = null
         for (const candidate of queue.candidates) {
-          execSignal?.throwIfAborted?.()
+          throwIfAborted(execSignal)
           const chosen = list.find(m => m.id === candidate.id), route = executorRoute(candidate.id)
           const { provider, model } = route, pickedCandidate = candidate.id
           if (!chosen || (chosen.external && !(chosen.roles ?? ['executor']).includes('executor'))) {

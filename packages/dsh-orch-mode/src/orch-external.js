@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { operatorBox, serviceOf } from './orch-exec-tools.js'
 import { ARCHIVE_CAP, formatHandoffAnswer, operatorEvidence, operatorInput, operatorLabel, readable } from './orch-exec-evidence.js'
 import { executorId } from './orch-executor.js'
+import { throwIfAborted } from './orch-abort.js'
 
 const TOOL_NAMES = new Set(['read', 'glob', 'grep', 'read_image', 'write', 'edit', 'bash', 'pwsh',
   'orch_memory', 'read_dsh_session', 'session_search', 'session_event_search', 'session_event_read', 'report_to_planner'])
@@ -52,7 +53,7 @@ async function mayReadTranscript(call, request, signal) {
   const store = serviceOf(request.agent.ctx, 'sessionPersistence')
   if (typeof store?.stat !== 'function') return false
   const known = await store.stat(id)
-  signal.throwIfAborted()
+  throwIfAborted(signal)
   return known?.header?.id === id && (current || known.header.cwd === cwd)
 }
 
@@ -73,7 +74,7 @@ export async function runExternalExecutor(entry, request, executionKey) {
     schemas: () => live && !signal.aborted && count < limits.maxToolCalls ? box.schemas() : [],
     async execute(call, { signal: callerSignal } = {}) {
       const operationSignal = callerSignal ? AbortSignal.any([signal, callerSignal]) : signal
-      operationSignal.throwIfAborted()
+      throwIfAborted(operationSignal)
       if (!live || active || !TOOL_NAMES.has(call?.name) || !allowedTools.includes(call.name) ||
           typeof call.id !== 'string' || !call.id || call.id.length > 256 || typeof call.arguments !== 'string' || call.arguments.length > 128000) {
         return failedOperator('Operator denied by the active Orch delegation.')
@@ -86,11 +87,11 @@ export async function runExternalExecutor(entry, request, executionKey) {
       }
       if (dispatched.has(call.id)) return failedOperator('This external operator call was already dispatched.')
       active = Promise.resolve().then(async () => {
-        operationSignal.throwIfAborted()
+        throwIfAborted(operationSignal)
         if (call.name === 'read_dsh_session' && !await mayReadTranscript(call, request, operationSignal)) {
           return failedOperator('This DSH transcript is not available in the caller workspace.')
         }
-        operationSignal.throwIfAborted()
+        throwIfAborted(operationSignal)
         dispatched.add(call.id)
         count++
         const boundBox = operationSignal === signal ? box : operatorBox({ agent, toolContext, allowedTools, access, signal: operationSignal })
@@ -135,7 +136,7 @@ export async function runExternalExecutor(entry, request, executionKey) {
     off = (agent.ctx ?? request.ctx)?.on?.('agent/inbox/inserted', ({ agent: recipient, message }) => {
       if (recipient === agent && message?.source?.kind === 'user') steer.abort()
     })
-    signal.throwIfAborted()
+    throwIfAborted(signal)
     result = await entry.service.run({ sessionId, executionKey, provider, model, ...(reasoningEffort ? { reasoningEffort } : {}), mode, access, instruction, history: request.history, context, limits, onLimit, signal,
       operators, emit, archive, views: { operatorEvidence, operatorInput, operatorLabel, readable },
       ...(typeof request.recoveryHistory === 'function' ? {

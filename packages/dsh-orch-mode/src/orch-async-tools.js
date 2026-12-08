@@ -1,4 +1,5 @@
 import { operatorBox, serviceOf } from './orch-exec-tools.js'
+import { throwIfAborted } from './orch-abort.js'
 
 const REPORT = 'report_to_planner'
 const fault = (code, message) => Object.assign(new Error(message), { code })
@@ -60,7 +61,7 @@ export async function prepareAsyncToolContext({ agent, toolContext, allowedTools
     throw fault('unavailable', 'The planner cannot obtain a separate DSH tool admission.')
   }
   const submission = AbortSignal.any([signal, toolContext.signal].filter(Boolean))
-  submission.throwIfAborted()
+  throwIfAborted(submission)
   const boundary = sandboxBoundary(realm, agent.session)
   const original = operatorBox({ agent, toolContext, allowedTools, access, signal: submission })
   const admitted = new Map()
@@ -77,7 +78,7 @@ export async function prepareAsyncToolContext({ agent, toolContext, allowedTools
       if (!selection?.provider || !selection?.model) throw fault('unavailable', 'The planner model is unavailable for detached tool admission.')
       owned = await registry.resolve({ agent, modelSelection: selection, signal: submission })
     }
-    submission.throwIfAborted()
+    throwIfAborted(submission)
     if (agents.get(agent.id) !== agent || sandboxBoundary(realm, agent.session) !== boundary) {
       throw fault('unavailable', 'The planner or its workspace permission changed during admission; submit the delegation again.')
     }

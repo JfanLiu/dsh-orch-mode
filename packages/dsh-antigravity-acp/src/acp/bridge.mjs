@@ -4,6 +4,7 @@ import { access } from 'node:fs/promises'
 import { constants, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import { throwIfAborted } from '../abort.mjs'
 import {
   bounded,
   decidePermission,
@@ -558,7 +559,7 @@ export function createAcpBridge(options = {}) {
   }
 
   async function runPrompt(worker, binding, { contentBlocks, model, onEvent, onToolWaitReady, onStopping, signal }) {
-    signal?.throwIfAborted()
+    throwIfAborted(signal)
     const promptPayload = Array.isArray(contentBlocks) ? contentBlocks : [{ type: 'text', text: String(contentBlocks ?? '') }]
     let cancelTimer, progressTimer, cancellation
     let waitingForTools = 0
@@ -611,7 +612,7 @@ export function createAcpBridge(options = {}) {
       try {
         armProgress(true)
         onToolWaitReady?.(beginToolWait)
-        signal?.throwIfAborted()
+        throwIfAborted(signal)
         const req = worker.proc.request('session/prompt', {
           sessionId: binding.sessionId,
           prompt: promptPayload,
@@ -642,7 +643,7 @@ export function createAcpBridge(options = {}) {
         dropCurrent()
         throw safeError('ACP_PROTOCOL', `Unexpected ACP stopReason: ${String(stopReason)}`)
       }
-      signal?.throwIfAborted()
+      throwIfAborted(signal)
       const activeModel = model ?? binding.configOptions?.model?.current ?? null
       return {
         sessionId: binding.sessionId,

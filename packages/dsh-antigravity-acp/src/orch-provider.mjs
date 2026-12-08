@@ -8,6 +8,7 @@ import { createTranscriptUsageTracker } from './acp/usage.mjs'
 import { PROVIDER_ID } from './normal-adapter.mjs'
 import { createPlannerRouteStore, wirePlannerHost } from './planner-host.mjs'
 import { neutralizeSlashCommands } from './turn-runner.mjs'
+import { throwIfAborted } from './abort.mjs'
 
 const MAX_TEXT = 12_000
 const MAX_HANDOFF = 256 * 1024
@@ -248,7 +249,7 @@ export function registerOrchProvider({
 
     async function runTool({ name, args, signal: mcpSignal }) {
         const toolSignal = AbortSignal.any([promptSignal, mcpSignal].filter(Boolean))
-        toolSignal.throwIfAborted()
+        throwIfAborted(toolSignal)
         const stepUsage = scope.usageTracker?.takeStepUsage()
         if (stepUsage) await emit?.({ type: 'usage', usage: stepUsage })
         if (!allowedNames.has(name)) {
@@ -316,7 +317,7 @@ export function registerOrchProvider({
     const interrupted = previous?.needsRecovery === true
     const retainedId = previous?.toolCatalog === toolCatalog ? previous?.retainedSessionId : undefined
     if ((interrupted && !retainedId) || (previous?.toolCatalog && previous.toolCatalog !== toolCatalog)) await closeExecutor(key)
-    signal?.throwIfAborted()
+    throwIfAborted(signal)
     const entry = executorSession(key, sessionId)
     entry.toolCatalog = toolCatalog
     let mcp, settled = false
@@ -324,7 +325,7 @@ export function registerOrchProvider({
       mcp = await entry.ready
       if (entry.closed) return outcome({ status: 'aborted', text: 'The execution session was closed.' })
       if (entry.active) return outcome({ status: 'error', text: 'An existing delegation still owns this execution session.' })
-      signal?.throwIfAborted()
+      throwIfAborted(signal)
       entry.active = scope
       entry.retainedSessionId = undefined
       mcp.setTools(visibleSchemas)

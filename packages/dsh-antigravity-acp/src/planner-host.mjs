@@ -1,6 +1,7 @@
 import { readFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { isDshConversationRequest } from './acp/protocol.mjs'
+import { throwIfAborted } from './abort.mjs'
 
 /**
  * Ported from `dsh-antigravity-orch/src/dsh-host.mjs` — the proven planner mechanism:
@@ -236,7 +237,7 @@ export function wirePlannerHost(ctx, {
   }
 
   const select = async (sessionId, patch, signal) => {
-    signal?.throwIfAborted?.()
+    throwIfAborted(signal)
     const agent = agentFor(sessionId)
     if (!agent || !supports(agent)) return 'unavailable'
     if (busyOf(sessionId)) return 'busy'

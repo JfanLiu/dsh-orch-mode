@@ -7,6 +7,7 @@ import { ARCHIVE_CAP, PREVIEW_CAP, clipText as clip, formatHandoffAnswer, readab
 import { admitDelegation, reportedUsage, textBlocks, userText, visibleText } from './orch-exec-replay.js'
 import { compactPortable, isCodexOrGptRoute, openPortableReplay, portableCut, portableTransport } from './orch-generic-executor.js'
 import { diag } from './log.js'
+import { toAbortError, throwIfAborted } from './orch-abort.js'
 
 const active = new Set()
 const MODES = new Set(['consult', 'step', 'propose', 'autonomous'])
@@ -95,11 +96,11 @@ function transient(error) {
   return false
 }
 function sleepAbortable(ms, signal) {
-  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('Aborted'))
+  if (signal?.aborted) return Promise.reject(toAbortError(signal.reason))
   return new Promise((resolve, reject) => {
     const onAbort = () => {
       clearTimeout(timer)
-      reject(signal.reason ?? new Error('Aborted'))
+      reject(toAbortError(signal.reason))
     }
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort)
@@ -163,7 +164,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
   const before = new Set(pendingHuman())
   const boundary = () => {
     if (pendingHuman().some(message => !before.has(message))) steering.abort()
-    signal.throwIfAborted()
+    throwIfAborted(signal)
   }
   const interrupted = () => signal.reason === steering.signal.reason && steering.signal.aborted
     ? ['yielded', 'New human input is waiting. Return to the planner, read it, and reassess before continuing.']

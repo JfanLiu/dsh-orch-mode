@@ -40,16 +40,42 @@ function makeCtx(session) {
     },
   }
   const agents = new Map([[session.id, agent]])
+  const streamOf = chunks => (async function * () { for (const chunk of chunks) yield chunk })()
   const llm = {
     listProviders: () => [{ id: 'openai', name: 'OpenAI' }],
     listModels: async () => [{ id: 'gpt-5.4', name: 'GPT-5.4' }],
+    // Every waterfall pass is recorded, so a policy re-dispatch stays observable.
+    sent: [],
+    stream(options) {
+      llm.sent.push(options)
+      return streamOf([{ type: 'text-delta', index: 0, text: 'ok' }, { type: 'finish', reason: { kind: 'stop' } }])
+    },
+    async prepareCall(config) {
+      return { config: { provider: config.provider, model: config.model }, stream: options => llm.stream(options) }
+    },
   }
   const services = { sessions, agents, llm }
   return {
     ctx: { get: key => services[key] },
     agent,
+    llm,
   }
 }
+
+const drain = async iterable => {
+  const chunks = []
+  for await (const chunk of iterable) chunks.push(chunk)
+  return chunks
+}
+
+const frozenRequest = (sessionId, tools) => Object.freeze({
+  sessionId,
+  provider: 'openai',
+  model: 'gpt-5.4',
+  tools: Object.freeze(tools),
+  messages: Object.freeze([{ role: 'user', content: 'fix bug' }]),
+  signal: new AbortController().signal,
+})
 
 test('orch-policy classifies write/command tools including MCP prefixes and defaults to readonly', () => {
   assert.equal(normalizePolicyMode('readonly'), 'readonly')
@@ -94,10 +120,10 @@ test('orch-policy classifies write/command tools including MCP prefixes and defa
   }
 })
 
-test('orch/policy RPC and llm/stream gate filter tools in readonly mode and pass through in full mode', async () => {
+test('orch/policy RPC and llm/stream gate filter tools on a frozen request by re-dispatch', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'orch-host-policy-'))
   const session = makeSession()
-  const { ctx } = makeCtx(session)
+  const { ctx, llm } = makeCtx(session)
   const host = createOrchHost({ ctx, root: dir })
   const poolMiddleware = createPlannerPool(ctx, host)
   try {
@@ -112,38 +138,82 @@ test('orch/policy RPC and llm/stream gate filter tools in readonly mode and pass
       executorTools: 0,
     })
 
-    // Single-model request under readonly: write/pwsh stripped and notice appended.
-    const reqReadonly = {
-      sessionId: session.id,
-      provider: 'openai',
-      model: 'gpt-5.4',
-      tools: [{ name: 'read' }, { name: 'write' }, { name: 'pwsh' }, { name: 'orch_work' }],
-      messages: [{ role: 'user', content: 'fix bug' }],
-      signal: new AbortController().signal,
-    }
-    let forwarded = null
-    poolMiddleware(reqReadonly, () => { forwarded = reqReadonly; return 'ok' })
-    assert.deepEqual(forwarded.tools.map(t => t.name), ['read', 'orch_work'])
-    assert.equal(forwarded.messages.at(-1).role, 'system')
-    assert.equal(forwarded.messages.at(-1).content[0].text, POLICY_NOTICE)
+    // DSH freezes the loop-owned request; the gate must never write to it, so the
+    // filtered request is re-dispatched through the same waterfall instead.
+    const reqReadonly = frozenRequest(session.id, [{ name: 'read' }, { name: 'write' }, { name: 'pwsh' }, { name: 'orch_work' }])
+    let nextCalls = 0
+    const chunks = await drain(poolMiddleware(reqReadonly, () => { nextCalls += 1; return 'passthrough' }))
+    assert.equal(nextCalls, 0, 'readonly must not fall through to the untouched request')
+    assert.deepEqual(chunks.map(c => c.type), ['text-delta', 'finish'])
+    assert.equal(llm.sent.length, 1)
+    const sent = llm.sent[0]
+    assert.deepEqual(sent.tools.map(t => t.name), ['read', 'orch_work'])
+    assert.equal(sent.messages.at(-1).role, 'system')
+    assert.equal(sent.messages.at(-1).content[0].text, POLICY_NOTICE)
+    assert.equal(sent.sessionId, session.id)
+    assert.equal(sent.provider, 'openai')
+    assert.equal(sent.__orchPlannerManaged, undefined, 're-dispatch is guarded by AsyncLocalStorage, not a request marker')
+    assert.deepEqual(reqReadonly.tools.map(t => t.name), ['read', 'write', 'pwsh', 'orch_work'])
+    assert.equal(reqReadonly.messages.length, 1)
 
-    // Switch session policy to full via RPC.
+    // A configured speedMode only changes how the same gated request is dispatched.
+    const speedHost = { ...host, plannerSpeedMode: () => ({ route: { provider: 'openai', model: 'gpt-5.4' }, speedMode: 'fast' }) }
+    const speedChunks = await drain(createPlannerPool(ctx, speedHost)(reqReadonly, () => { nextCalls += 1; return 'passthrough' }))
+    assert.equal(nextCalls, 0)
+    assert.equal(speedChunks.at(-1).type, 'finish')
+    assert.equal(llm.sent.length, 2)
+    assert.deepEqual(llm.sent[1].tools.map(t => t.name), ['read', 'orch_work'])
+    assert.equal(llm.sent[1].messages.at(-1).content[0].text, POLICY_NOTICE)
+
+    // Switch session policy to full via RPC: nothing is gated and the pass-through is intact.
     const switched = await host.rpc('orch/policy', { sessionId: session.id, mode: 'full', scope: 'session' })
     assert.equal(switched.ok, true)
     assert.equal(switched.value.plannerPolicy.mode, 'full')
     assert.equal(switched.value.plannerPolicy.scope, 'session')
 
-    const reqFull = {
-      sessionId: session.id,
-      provider: 'openai',
-      model: 'gpt-5.4',
-      tools: [{ name: 'read' }, { name: 'write' }, { name: 'pwsh' }, { name: 'orch_work' }],
-      messages: [{ role: 'user', content: 'fix bug' }],
-      signal: new AbortController().signal,
-    }
-    poolMiddleware(reqFull, () => 'ok')
-    assert.deepEqual(reqFull.tools.map(t => t.name), ['read', 'write', 'pwsh', 'orch_work'])
+    const reqFull = frozenRequest(session.id, [{ name: 'read' }, { name: 'write' }, { name: 'pwsh' }, { name: 'orch_work' }])
+    const before = llm.sent.length
+    let forwarded = null
+    const out = poolMiddleware(reqFull, () => { forwarded = reqFull; return 'passthrough' })
+    assert.equal(out, 'passthrough')
+    assert.equal(forwarded, reqFull)
+    assert.equal(llm.sent.length, before, 'full policy must not re-dispatch')
     assert.equal(reqFull.messages.length, 1)
+  } finally {
+    host.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('planner pool failover sees the gated tools and never mutates the frozen request', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orch-pool-policy-'))
+  const session = makeSession('sess-pool-policy')
+  const { ctx, agent, llm } = makeCtx(session)
+  const host = createOrchHost({ ctx, root: dir })
+  const catalog = [{ id: 'llm:openai/gpt-5.4', provider: 'openai', model: 'gpt-5.4', roles: ['planner', 'executor'] }]
+  const failovers = []
+  const db = { routeHealth: () => ({}), options: () => ({}), setFailover: (...args) => failovers.push(args) }
+  const poolHost = {
+    applyPlannerPolicy: host.applyPlannerPolicy,
+    plannerSpeedMode: () => null,
+    plannerCatalog: async () => catalog,
+    syncPlanner: async () => {},
+    externalPlannerService: () => null,
+    plannerContext: request => request.sessionId === session.id
+      ? { session, agent, db, pool: [{ id: 'llm:openai/gpt-5.4' }], activeId: 'llm:openai/gpt-5.4', catalog }
+      : null,
+  }
+  try {
+    const request = frozenRequest(session.id, [{ name: 'read' }, { name: 'write' }, { name: 'pwsh' }])
+    const chunks = await drain(createPlannerPool(ctx, poolHost)(request, () => 'unused'))
+    assert.deepEqual(chunks.map(c => c.type), ['text-delta', 'finish'])
+    assert.equal(llm.sent.length, 1)
+    assert.deepEqual(llm.sent[0].tools.map(t => t.name), ['read'])
+    assert.equal(llm.sent[0].messages.at(-1).content[0].text, POLICY_NOTICE)
+    assert.equal(llm.sent[0].__orchPlannerManaged, true)
+    assert.deepEqual(request.tools.map(t => t.name), ['read', 'write', 'pwsh'])
+    assert.equal(request.messages.length, 1)
+    assert.deepEqual(failovers, [])
   } finally {
     host.dispose()
     rmSync(dir, { recursive: true, force: true })
