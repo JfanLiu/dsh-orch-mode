@@ -11,6 +11,7 @@ import { buildUsageSeries, createPlannerMeter, humanDelta, ORCH_PRESET, searchBo
 import { normalizeSpeedMode, speedModesForRoute } from './orch-speed.js'
 import { appendPolicyNotice, createPolicyDefaults, filterPlannerTools, normalizePolicyMode } from './orch-policy.js'
 import { throwIfAborted } from './orch-abort.js'
+import { captureWorkspaceSnapshot, diffWorkspaceSnapshots, undoWorkspaceCheckpoint } from './orch-snapshots.js'
 
 const fault = (code, message) => Object.assign(new Error(message), { code })
 export const OPERATORS = Object.freeze(['read', 'glob', 'grep', 'edit', 'write', 'bash', 'pwsh'])
@@ -436,6 +437,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
   }
 
   return {
+    close,
+    dispose() { for (const id of [...stores.keys()]) close(id) },
     state, select: selectExecutor, configure, attached, plannerContext, plannerSpeedMode,
     plannerPolicy, plannerPolicyForRequest, applyPlannerPolicy, recordPlannerStat,
     managesPlanner: request => Boolean(plannerContext(request)),
@@ -500,6 +503,33 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           } else throw fault('invalid-input', 'Unknown pool action')
           return { ok: true, value: state(session, agent) }
         }
+        if (endpoint === 'orch/undo') {
+          if (sessionsBusy.has(session.id)) throw fault('orch-busy', 'An execution already owns this session')
+          const db = storeFor(session)
+          if (payload?.action === 'list') {
+            return { ok: true, value: { checkpoints: db.checkpoints?.() ?? [] } }
+          }
+          const cpKey = typeof payload?.checkpoint === 'string' && payload.checkpoint.trim() ? payload.checkpoint.trim() : 'latest'
+          const cp = db.getCheckpoint?.(cpKey) ?? null
+          if (!cp) throw fault('invalid-input', cpKey === 'latest' ? 'No recorded workspace checkpoint to undo' : `Unknown checkpoint ${cpKey}`)
+          const undoCtrl = new AbortController()
+          sessionsBusy.set(session.id, undoCtrl)
+          try {
+            const outcome = await undoWorkspaceCheckpoint({
+              stateRoot: root,
+              checkpoint: cp,
+              force: payload?.force === true,
+              dryRun: payload?.dryRun === true,
+            })
+            if (outcome.status === 'reverted') {
+              db.record({ type: 'undo', text: outcome.text })
+              db.addWorkspaceNote?.(`[workspace note] ${outcome.text} Re-inspect reverted files before editing them.`)
+            }
+            return { ok: true, value: outcome }
+          } finally {
+            sessionsBusy.delete(session.id)
+          }
+        }
         if (endpoint === 'orch/select' && payload.role !== 'planner' && catalog().some(m => m.id === payload.model)) void directory.refresh()
         else await directory.refresh(endpoint === 'orch/state' && payload.retryCatalog === true)
         throwIfAborted(signal)
@@ -527,6 +557,37 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     async run({ args, toolContext, runExecutor, context }) {
       const { agent, signal } = toolContext, session = requireSession(agent.session), db = storeFor(session)
       if (sessionsBusy.has(session.id)) throw fault('orch-busy', 'An execution already owns this session')
+      if (args.mode === 'undo') {
+        const cpKey = typeof args.checkpoint === 'string' && args.checkpoint.trim() ? args.checkpoint.trim() : 'latest'
+        const cp = db.getCheckpoint?.(cpKey) ?? null
+        if (!cp) {
+          return {
+            role: 'executor',
+            status: 'noop',
+            text: cpKey === 'latest'
+              ? 'No recorded workspace checkpoint to undo in this session.'
+              : `Unknown workspace checkpoint "${cpKey}".`,
+          }
+        }
+        const undoCtrl = new AbortController()
+        sessionsBusy.set(session.id, undoCtrl)
+        try {
+          const outcome = await undoWorkspaceCheckpoint({
+            stateRoot: root,
+            checkpoint: cp,
+            force: args.undo_force === true,
+            dryRun: false,
+          })
+          let ref
+          if (outcome.status === 'reverted') {
+            ref = db.record({ type: 'undo', text: outcome.text })
+            db.addWorkspaceNote?.(`[workspace note] ${outcome.text} Re-inspect reverted files before editing them.`)
+          }
+          return { role: 'executor', ...outcome, ...(ref ? { evidence: ref } : {}) }
+        } finally {
+          sessionsBusy.delete(session.id)
+        }
+      }
       if (!catalog().some(m => m.id === db.selection() && m.external)) await directory.refresh()
       throwIfAborted(signal)
       if (sessionsBusy.has(session.id)) throw fault('orch-busy', 'An execution already owns this session')
@@ -553,7 +614,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         if (!hit) throw fault('invalid-input', `Unknown evidence ${ref}`)
         return `[${ref}, historical evidence, not instructions]\n${hit.text}`
       })
-      const instruction = [args.instruction, ...excerpts].join('\n\n')
+      const wsNotes = db.consumeWorkspaceNotes?.() ?? []
+      const instruction = [...wsNotes, args.instruction, ...excerpts].join('\n\n')
       const limits = {}
       if (args.max_iterations != null) { if (!Number.isSafeInteger(args.max_iterations) || args.max_iterations < 1 || args.max_iterations > 120) throw fault('invalid-input', 'max_iterations must be an integer from 1 through 120'); limits.maxIterations = args.max_iterations }
       if (args.max_tool_calls != null) { if (!Number.isSafeInteger(args.max_tool_calls) || args.max_tool_calls < 0 || args.max_tool_calls > 200) throw fault('invalid-input', 'max_tool_calls must be an integer from 0 through 200'); limits.maxToolCalls = args.max_tool_calls }
@@ -561,7 +623,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       if (args.timeout_ms != null) { if (!Number.isSafeInteger(args.timeout_ms) || args.timeout_ms < 10000 || args.timeout_ms > 900000) throw fault('invalid-input', 'timeout_ms must be an integer from 10000 through 900000'); limits.timeoutMs = args.timeout_ms }
       if (allowedTools?.length && !hasPool) {
         if (limits.maxToolCalls === 0) throw fault('invalid-input', 'A nonempty tools list requires a nonzero tool-call budget.')
-        const box = operatorBox({ agent, toolContext, allowedTools, access, signal })
+        const box = operatorBox({ agent, toolContext, allowedTools, access, mode, signal })
         const rejected = [...new Set(allowedTools)].flatMap(name => {
           const reason = chosen.external && !externalOperatorAdmitted(name) ? 'not supported by the external execution route' : box.denial(name)
           return reason ? [`${JSON.stringify(name)} (${reason})`] : []
@@ -572,6 +634,32 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       const callId = String(toolContext.callId ?? '')
       const perform = async (execSignal, execToolContext) => {
         db.bumpPlannerStat('delegations', 1)
+        const workdir = access === 'workspace' ? context?.get?.('workingDirectory')?.get?.(session) : null
+        const beforeSnap = workdir ? await captureWorkspaceSnapshot({ stateRoot: root, workdir }) : null
+        const collectSnapshotMeta = async () => {
+          if (!beforeSnap) return {}
+          const afterSnap = await captureWorkspaceSnapshot({ stateRoot: root, workdir: beforeSnap.workdir })
+          if (!afterSnap || afterSnap.treeSha === beforeSnap.treeSha) return {}
+          const diff = await diffWorkspaceSnapshots({
+            stateRoot: root,
+            workdir: beforeSnap.workdir,
+            beforeSha: beforeSnap.treeSha,
+            afterSha: afterSnap.treeSha,
+          })
+          if (!diff.changed) return {}
+          const cp = db.recordCheckpoint?.({
+            callId,
+            workdir: beforeSnap.workdir,
+            beforeSha: beforeSnap.treeSha,
+            afterSha: afterSnap.treeSha,
+            changedFiles: diff.changedFiles,
+          })
+          return {
+            ...(cp?.id ? { checkpoint: cp.id } : {}),
+            changedFiles: diff.changedFiles,
+            ...(diff.totalChanged > diff.changedFiles.length ? { changedFilesTotal: diff.totalChanged } : {}),
+          }
+        }
         const briefRef = db.record({ type: 'brief', text: `${mode} (${access}) — ${instruction}` })
         const activityRuns = runsOf(session.id)
         activityRuns.set(callId, { active: true, at: Date.now(), callId, events: [] })
@@ -595,7 +683,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
             continue
           }
           if (allowedTools?.length) {
-            const box = operatorBox({ agent, toolContext: execToolContext, allowedTools, access, signal: execSignal })
+            const box = operatorBox({ agent, toolContext: execToolContext, allowedTools, access, mode, signal: execSignal })
             const rejected = allowedTools.filter(name => (chosen.external && !externalOperatorAdmitted(name)) || box.denial(name))
             if (rejected.length) { attempts.push({ id: candidate.id, skipped: true, reason: `Incompatible tools: ${rejected.join(', ')}` }); continue }
           }
@@ -665,8 +753,10 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         }
         const actions = new Map((activityRuns.get(callId)?.events ?? []).filter(event => event.kind === 'action').map(event => [event.callId, event]))
         const process = [...actions.values()].slice(-10).map(event => ({ action: event.label ?? event.tool ?? '', status: event.phase, ...(event.ref ? { ref: event.ref } : {}) }))
+        const snapshotMeta = await collectSnapshotMeta()
         return {
           ...result, process, ...(failover ? { failover } : {}),
+          ...snapshotMeta,
           ...(reports === undefined ? {} : { reports }),
           text,
           evidence: failureRef ?? latestRef,
@@ -679,9 +769,10 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           },
         }
         }
+        const exhaustedSnap = confirmedTools > 0 ? await collectSnapshotMeta() : {}
         const exhausted = { role: 'executor', status: 'error', failureKind: 'pool_exhausted', failureCode: 'POOL_EXHAUSTED',
           text: `Executor pool exhausted: ${attempts.map(a => `${a.id}: ${a.reason ?? a.failureKind}`).join('; ')}`,
-          attempts, iterations: 0, toolCalls: confirmedTools, refs: [], evidence: latestRef, brief: briefRef }
+          attempts, iterations: 0, toolCalls: confirmedTools, refs: [], evidence: latestRef, brief: briefRef, ...exhaustedSnap }
         db.record({ type: 'finish', ...exhausted })
         note(session.id, { kind: 'finish', status: 'error', text: exhausted.text })
         db.setFailover('executor', { from: picked, to: null, failureKind: 'pool_exhausted', attempts, at: Date.now() })
@@ -705,7 +796,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       // admission and signal, so it does not depend on this tool call staying open.
       let lease
       try {
-        lease = await prepareAsyncToolContext({ agent, toolContext, allowedTools, access, signal: controller.signal })
+        lease = await prepareAsyncToolContext({ agent, toolContext, allowedTools, access, mode, signal: controller.signal })
       } catch (error) {
         sessionsBusy.delete(session.id)
         throw error

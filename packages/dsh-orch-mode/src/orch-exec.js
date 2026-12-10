@@ -3,23 +3,134 @@ import { classifyFailure } from './orch-failover.js'
 import { randomUUID } from 'node:crypto'
 import { BlockAssembler, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { operatorBox, serviceOf } from './orch-exec-tools.js'
-import { ARCHIVE_CAP, PREVIEW_CAP, clipText as clip, compactEvidenceRefs, dedupeReportsAgainstText, formatHandoffAnswer, readable, operatorInput, operatorLabel, operatorEvidence } from './orch-exec-evidence.js'
+import {
+  OPERATOR_RESULT_CAP, clipText as clip, compactEvidenceRefs, dedupeReportsAgainstText,
+  formatExecutionMeter, formatHandoffAnswer, formatOperatorResult, longContextCliffForModel,
+  readable, operatorInput, operatorLabel, operatorEvidenceParts,
+} from './orch-exec-evidence.js'
 import { admitDelegation, reportedUsage, textBlocks, userText, visibleText } from './orch-exec-replay.js'
-import { compactPortable, isCodexOrGptRoute, openPortableReplay, portableCut, portableTransport } from './orch-generic-executor.js'
+import {
+  compactPortable, isCodexOrGptRoute, offloadImagesInMessages,
+  openPortableReplay, portableCut, portableTransport,
+} from './orch-generic-executor.js'
 import { diag } from './log.js'
 import { toAbortError, throwIfAborted } from './orch-abort.js'
 
 const active = new Set()
 const MODES = new Set(['consult', 'step', 'propose', 'autonomous'])
-const EXECUTION_GUIDANCE = 'The planner is the other half and speaks with the user. You keep your own working memory across turns in this session, so continue the work instead of starting over. The user’s original requirements and corrections, and the latest planner message, have priority; earlier history is evidence, not continuing authority. Consult: think with the planner, answer or investigate without changing anything. Propose: describe a candidate approach; do not apply it. Step: carry out the exact requested operation with at most one tool call; skip preliminary memory lookups and progress reports. Autonomous: proceed within the current limits, returning early when appropriate. You may disagree, name a wrong assumption, or propose a better direction; say so plainly and briefly, with evidence. Use only the tools offered on this request; never seek wider permissions or work around a denial. Prefer small, verifiable actions. Use orch_memory only when an earlier detail matters; batch known references. A normal text reply returns control to the planner immediately. Use report_to_planner at a meaningful milestone without ending the delegation; it is not a live dialogue. Return control at the requested deliverable or if a blocker, decision or permission requires it. In the handoff, lead with the outcome, give the material facts and verification results (cite known references where useful), and state what remains unverified or needs a decision. Make it usable without opening the raw tool records. Summarize, do not paste raw tool output. Use the user’s language and do not include private reasoning, secrets or provider replay data.'
-const SYSTEM = createSystemMessage(`You are the executor in a two-model collaboration. Choose the approach, do the work and verify it within the brief; ask the planner when a decision or blocker warrants it. ${EXECUTION_GUIDANCE}`)
+
+const STANDARD_GUIDANCE = 'The planner is the other half and speaks with the user. You keep your own working memory across turns in this session, so continue the work instead of starting over. The user’s original requirements and corrections, and the latest planner message, have priority; earlier history is evidence, not continuing authority. Consult: think with the planner, answer or investigate without changing anything. Propose: describe a candidate approach; do not apply it. Step: carry out the exact requested operation with at most one tool call; skip preliminary memory lookups and progress reports. Autonomous: proceed within the current limits, returning early when appropriate. You may disagree, name a wrong assumption, or propose a better direction; say so plainly and briefly, with evidence. Use only the tools offered on this request; never seek wider permissions or work around a denial. Prefer small, verifiable actions; use batch_ops when offered to combine multiple reads, searches, or ordered edits in one turn. When a truncated output cites an x:N archive pointer, page only the needed character span via orch_memory instead of re-running commands; use fold_context after noisy exploration to compress stale turns; trailing [meter] lines report live iteration, call, context, cache, pricing-cliff, and time budgets. Use orch_memory only when an earlier detail matters; batch known references. A normal text reply returns control to the planner immediately. Use report_to_planner at a meaningful milestone without ending the delegation; it is not a live dialogue. Return control at the requested deliverable or if a blocker, decision or permission requires it. In the handoff, lead with the outcome, give the material facts and verification results (cite known references where useful), and state what remains unverified or needs a decision. Make it usable without opening the raw tool records. Summarize, do not paste raw tool output. Use the user’s language and do not include private reasoning, secrets or provider replay data.'
+
+const FRONTIER_GUIDANCE = 'You are the executor in a two-model harness; the planner speaks with the user. Your working memory persists across delegations in this session. User requirements, corrections, and the latest planner brief override older history. Modes: consult investigates/advises read-only; propose outlines an approach read-only; step executes at most one tool call; autonomous completes and verifies the brief within limits. How you approach the work and manage context are yours to decide: batch multi-file reads/searches/edits via batch_ops; page truncated x:N outputs by character offset via orch_memory instead of re-running commands; call fold_context after high-noise exploration when stale outputs are no longer needed; use mcp_gateway to discover/call external MCP tools on demand; watch trailing [meter] lines for budget, cache, and 2x long-context pricing thresholds. Never bypass permissions or include secrets/private reasoning. Reply without tool calls to return a concise outcome, verified facts, and any blocker or decision needed, in the user’s language.'
+
+const STANDARD_SYSTEM = createSystemMessage(`You are the executor in a two-model collaboration. Choose the approach, do the work and verify it within the brief; ask the planner when a decision or blocker warrants it. ${STANDARD_GUIDANCE}`)
+const FRONTIER_SYSTEM = createSystemMessage(FRONTIER_GUIDANCE)
+
+/**
+ * Freehand ("The Bitter Lesson") tier split: frontier flagship models perform best
+ * under a minimal ~150-word runtime contract, while smaller/mid-tier models gain
+ * +5-7% from explicit step-by-step guardrails.
+ */
+export function classifyExecutorTier(provider, model) {
+  const m = String(model ?? '').trim().toLowerCase()
+  if (!m) return 'standard'
+  if (/(?:^|[-_./])(?:flash|mini|nano|lite|haiku|sol|sonnet|small|8b|7b|14b|32b)(?:$|[-_./\d])/.test(m)) {
+    return 'standard'
+  }
+  if (
+    /(?:^|\/)(?:gpt-5\.[34]|gpt-6|codex)/.test(m)
+    || /(?:^|\/)o[134](?:$|[-_])/.test(m)
+    || /claude[-_a-z0-9.]*opus/.test(m)
+    || /gemini[-_a-z0-9.]*(?:pro|carbon|ultra)/.test(m)
+    || /deepseek[-_](?:reasoner|r1|v4(?!.*flash))/.test(m)
+  ) {
+    return 'frontier'
+  }
+  return 'standard'
+}
+
+export function executorSystemMessage(provider, model) {
+  return classifyExecutorTier(provider, model) === 'frontier' ? FRONTIER_SYSTEM : STANDARD_SYSTEM
+}
+
+export const FOLD_HEADER = '[Folded executor context — original tool outputs remain accessible via orch_memory]'
+export const MIN_FOLD_SAVED_CHARS = 6_000
+
+/**
+ * Atomically fold older completed exploration/debugging turns before `currentAssistantIdx`
+ * while preserving the active delegation brief and keeping `keepRecentTurns` prior
+ * assistant+tool turn groups verbatim (never splitting tool-call/result pairs).
+ */
+export function applyContextFold(messages, {
+  summary,
+  keepRecentTurns = 1,
+  minSavedChars = MIN_FOLD_SAVED_CHARS,
+} = {}, currentAssistantIdx = messages.length) {
+  if (!Array.isArray(messages) || currentAssistantIdx <= 0) {
+    return { folded: false, reason: 'no earlier turns to fold' }
+  }
+  const keep = Math.max(0, Math.min(8, Number.isSafeInteger(keepRecentTurns) ? keepRecentTurns : 1))
+  const assistantStarts = []
+  for (let i = 0; i < currentAssistantIdx; i++) {
+    if (messages[i]?.role === 'assistant') assistantStarts.push(i)
+  }
+  if (assistantStarts.length <= keep) {
+    return { folded: false, reason: `only ${assistantStarts.length} completed turn(s) exist (keep_recent_turns=${keep})` }
+  }
+  const foldEnd = keep === 0 ? currentAssistantIdx : assistantStarts[assistantStarts.length - keep]
+  if (foldEnd <= 0 || messages[foldEnd]?.role === 'tool') {
+    return { folded: false, reason: 'no clean message boundary available before recent turns' }
+  }
+
+  const isCarrierUser = m => m?.role === 'user' && (
+    visibleText(m.content).startsWith(FOLD_HEADER)
+    || visibleText(m.content).startsWith('Earlier executor history')
+  )
+  const slice = messages.slice(0, foldEnd)
+  const activeBrief = slice.findLast(m => m?.role === 'user' && !isCarrierUser(m))
+  const priorFoldTexts = slice
+    .filter(isCarrierUser)
+    .map(m => visibleText(m.content).replace(FOLD_HEADER, '').trim())
+    .filter(Boolean)
+
+  const mergedSummary = priorFoldTexts.length
+    ? `${priorFoldTexts.at(-1).slice(0, 3000)}\n\n[Updated fold]\n${summary}`
+    : summary
+  const carrier = userText(`${FOLD_HEADER}\n${mergedSummary}`)
+  const replacement = activeBrief ? [activeBrief, carrier] : [carrier]
+
+  const oldChars = Buffer.byteLength(JSON.stringify(slice))
+  const newChars = Buffer.byteLength(JSON.stringify(replacement))
+  const savedChars = oldChars - newChars
+  if (savedChars < minSavedChars) {
+    return {
+      folded: false,
+      savedChars,
+      reason: `reclaimable size (${Math.max(0, savedChars)} bytes) is below the ${minSavedChars}-byte cache-preservation threshold`,
+    }
+  }
+
+  messages.splice(0, foldEnd, ...replacement)
+  return {
+    folded: true,
+    replacedMessages: foldEnd,
+    insertedMessages: replacement.length,
+    delta: replacement.length - foldEnd,
+    savedChars,
+  }
+}
+
 const count = (n, fallback, lo, hi) => {
   if (n === undefined) return fallback
   if (!Number.isSafeInteger(n) || n < lo) throw new TypeError(`Expected an integer of at least ${lo}.`)
   return Math.min(n, hi)
 }
 const human = m => m?.source?.kind === 'user'
-const resultMessage = (callId, text, isError = true) => createToolResultMessage({ callId, isError, content: textBlocks(text) })
+const resultMessage = (callId, text, isError = true, extraBlocks = []) => createToolResultMessage({
+  callId,
+  isError,
+  content: [...textBlocks(text), ...(Array.isArray(extraBlocks) ? extraBlocks : [])],
+})
 const neverStarted = 'Not dispatched: the delegation did not start this operation.'
 const uncertain = 'Dispatch was journaled without a confirmed result. It may have taken effect. Inspect the workspace before considering any repeat.'
 
@@ -30,7 +141,7 @@ class Handoff extends Error {
 const MODEL_RETRY_DELAYS_MS = [3000, 6000, 12000]
 const MAX_IDENTICAL_OPERATOR_FAILURES = 3
 const MAX_PARALLEL_READ_BATCH = 8
-const PARALLEL_SAFE_READ = new Set(['read', 'read_image', 'glob', 'grep', 'orch_memory'])
+const PARALLEL_SAFE_READ = new Set(['read', 'read_image', 'glob', 'grep', 'orch_memory', 'job_list'])
 
 function canonicalJson(value) {
   if (value === null || typeof value !== 'object') return JSON.stringify(value)
@@ -176,7 +287,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
     ? ['yielded', 'New human input is waiting. Return to the planner, read it, and reassess before continuing.']
     : signal.reason === timeout.reason && timeout.aborted ? ['limited', 'Execution reached its time limit; no further operation was started.', { limitReason: 'timeout' }]
     : ['aborted', 'Execution was cancelled. Verify any in-flight changes before resuming.']
-  let unsubscribe
+  let unsubscribe, operators
   try {
     const owner = agent.ctx ?? ctx
     unsubscribe = owner.on?.('agent/inbox/inserted', ({ agent: recipient, message }) => { if (recipient === agent && human(message)) steering.abort() })
@@ -192,10 +303,16 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
     await admitDelegation(bank, context, instruction, mode, access, history)
     boundary()
     await save()
-    const operators = operatorBox({ agent, toolContext, allowedTools, access, signal })
+    const systemPrompt = executorSystemMessage(provider, model)
+    const pricingCliffTokens = longContextCliffForModel(provider, model, transport.context)
+    operators = operatorBox({
+      agent, toolContext, allowedTools, access, mode, signal,
+      remainingBudget: () => 1 + Math.max(0, maxToolCalls - toolCalls),
+      executorSupportsImages: transport.supportsImages,
+    })
     const request = { provider, model, sessionId: `orchestrator:executor:${sessionId}:${encodeURIComponent(provider)}/${model}:e${routeEpoch}`, signal }
     const useTokenCompaction = isCodexOrGptRoute(provider, model)
-    let forceCompact = false, overflowRecoveryUsed = false
+    let forceCompact = false, overflowRecoveryUsed = false, imageOffloadRecoveryUsed = false
     const startedAt = Date.now(), checkpointMs = count(limits.checkpointMs, 0, 0, 900_000)
     const wrapUp = async (limitReason = 'iterations') => {
       const limit = { limitReason }
@@ -205,7 +322,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
       try {
         boundary()
         for await (const chunk of stream({ ...request, purpose: 'orch-execution', tools: [], ...(maxTokens === undefined ? {} : { maxTokens }),
-          messages: [SYSTEM, ...bank.messages, userText('Your operation budget or checkpoint arrived. Give a self-contained handoff: what you completed, which checks actually ran and their results, what remains unverified, and the next useful step or decision. Do not call tools or paste raw output.')] })) {
+          messages: [systemPrompt, ...bank.messages, userText('Your operation budget or checkpoint arrived. Give a self-contained handoff: what you completed, which checks actually ran and their results, what remains unverified, and the next useful step or decision. Do not call tools or paste raw output.')] })) {
           assembler.push(chunk)
           if (chunk.type === 'finish') terminal = chunk.reason
         }
@@ -252,7 +369,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
         failure = null
         let thrownError = null
         try {
-          for await (const chunk of stream({ ...request, purpose: 'orch-execution', messages: [SYSTEM, ...bank.messages], tools, ...(maxTokens === undefined ? {} : { maxTokens }) })) {
+          for await (const chunk of stream({ ...request, purpose: 'orch-execution', messages: [systemPrompt, ...bank.messages], tools, ...(maxTokens === undefined ? {} : { maxTokens }) })) {
             if (terminal && chunk.type !== 'usage') invalid = true
             assembler.push(chunk)
             if (chunk.type === 'finish') terminal = chunk.reason
@@ -271,7 +388,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
           await emit({ type: 'usage', operation: 'model', requestId, outcome: signal.aborted ? 'aborted' : outcome, usage: reportedUsage(assembler.usage) })
         }
         boundary()
-        if (!invalid && failure?.code === 'CONTEXT_WINDOW_EXCEEDED') break
+        if (!invalid && (failure?.code === 'CONTEXT_WINDOW_EXCEEDED' || failure?.code === 'IMAGE_OFFLOAD_REQUIRED')) break
         if (outcome !== 'error') break
         const canRetry = !invalid && (thrownError ? transient(thrownError) : (!terminal || transient(terminal.failure)))
         diag(`orch-exec model request failed (run=${runId} iter=${iterations} attempt=${attempt + 1}/${MODEL_RETRY_DELAYS_MS.length + 1} route=${provider}/${model} code=${failure?.code ?? 'none'} retryable=${canRetry}): ${readable(failure?.message ?? (invalid ? 'invalid post-finish chunk' : 'no terminal chunk'), 280)}`)
@@ -283,6 +400,18 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
         }
         if (thrownError && !transient(thrownError)) throw thrownError
         break
+      }
+      if (!invalid && failure?.code === 'IMAGE_OFFLOAD_REQUIRED') {
+        if (!imageOffloadRecoveryUsed) {
+          const offloaded = offloadImagesInMessages(bank.messages, 0)
+          if (offloaded.changed) {
+            imageOffloadRecoveryUsed = true
+            await save()
+            iterations--
+            continue
+          }
+        }
+        throw new Handoff('limited', 'The execution route reached its image budget and could not continue with attached images.')
       }
       if (!invalid && failure?.code === 'CONTEXT_WINDOW_EXCEEDED') {
         if (!overflowRecoveryUsed && !cut) {
@@ -298,6 +427,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
       }
       if (outcome === 'aborted') throw new Handoff('aborted', 'The provider cancelled the execution request; no partial operator call ran.')
       overflowRecoveryUsed = false
+      imageOffloadRecoveryUsed = false
       const stepUsage = reportedUsage(assembler.usage)
       const stepTokens = stepUsage
         ? stepUsage.inputTokens + (stepUsage.cacheReadTokens ?? 0) + (stepUsage.cacheWriteTokens ?? 0) + stepUsage.outputTokens
@@ -320,7 +450,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
       if (useTokenCompaction && stepTokens > 0) {
         bank.tokenAnchor = { messageCount: bank.messages.length, tokens: stepTokens }
       }
-      const firstResult = bank.messages.length
+      let firstResult = bank.messages.length
       for (const call of calls) bank.messages.push(resultMessage(call.id, neverStarted))
       await save()
       if (!calls.length) {
@@ -335,6 +465,9 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
       const deferred = []
       const admittedNames = new Set(tools.map(t => t.name))
       const batches = groupToolCallBatches(calls, admittedNames, maxToolCalls - toolCalls)
+      let lastSettledMsgIndex = -1
+      let lastSettledIsError = false
+      let pendingFold = null
       for (const batch of batches) {
         boundary()
         if (toolCalls >= maxToolCalls) break
@@ -371,15 +504,36 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
             continue
           }
           const answer = slot.value
+          if (Number.isSafeInteger(answer.executedCalls) && answer.executedCalls > 1) {
+            toolCalls = Math.min(maxToolCalls, toolCalls + answer.executedCalls - 1)
+          }
           const report = answer.report
           const body = visibleText(answer.content) || '[No text result.]'
           const readableBody = report ? [report.summary, report.question].filter(Boolean).join('\n\n') : body
-          bank.messages[firstResult + entry.index] = resultMessage(entry.call.id, clip(body, 48_000), answer.isError)
+          const phase = answer.isError ? 'failed' : 'succeeded'
+          const evidence = operatorEvidenceParts(entry.call, readableBody)
+          const ref = await archive({ source: 'operator', callId: entry.callId, tool: entry.call.name, phase, text: evidence.text })
+          const rawImages = Array.isArray(answer.content)
+            ? answer.content.filter(b => b?.type === 'image' && b.attachment)
+            : []
+          const imageBlocks = transport.supportsImages === false ? [] : rawImages
+          const bodyWithImageNote = (rawImages.length > 0 && transport.supportsImages === false)
+            ? `${body}\n[image block omitted: active executor route does not declare image input]`
+            : body
+          const formattedBody = formatOperatorResult(bodyWithImageNote, evidence.redacted ? undefined : ref, {
+            cap: OPERATOR_RESULT_CAP,
+            evidenceHeaderLength: evidence.headerLength,
+          })
+          const msgIdx = firstResult + entry.index
+          bank.messages[msgIdx] = resultMessage(entry.call.id, formattedBody, answer.isError, imageBlocks)
+          lastSettledMsgIndex = msgIdx
+          lastSettledIsError = Boolean(answer.isError)
+          if (answer.foldRequest) {
+            pendingFold = { ...answer.foldRequest, entryIndex: entry.index, callId: entry.call.id }
+          }
           for (const m of answer.additionalContexts ?? []) if (m.role === 'user' && Array.isArray(m.content)) deferred.push(createUserMessage({
             content: textBlocks(clip(visibleText(m.content), 16_000)), source: { kind: 'tool', callId: entry.call.id },
           }))
-          const phase = answer.isError ? 'failed' : 'succeeded'
-          const ref = await archive({ source: 'operator', callId: entry.callId, tool: entry.call.name, phase, text: operatorEvidence(entry.call, readableBody) })
           if (report) {
             reports.push({ summary: readable(report.summary, 1000), ...(report.question ? { question: readable(report.question, 300) } : {}), ...(ref ? { ref } : {}) })
             if (reports.length > 4) reports.shift()
@@ -418,8 +572,63 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
           return await finish(earlyExit[0], earlyExit[1], earlyExit[2])
         }
       }
-      bank.messages.push(...deferred)
-      if (deferred.length) await save()
+      let mutatedEnd = false
+      if (pendingFold) {
+        const foldOutcome = applyContextFold(bank.messages, pendingFold, firstResult - 1)
+        if (foldOutcome.folded) {
+          firstResult += foldOutcome.delta
+          if (lastSettledMsgIndex >= 0) lastSettledMsgIndex += foldOutcome.delta
+          delete bank.tokenAnchor
+          const foldIdx = firstResult + pendingFold.entryIndex
+          const kb = (foldOutcome.savedChars / 1024).toFixed(1)
+          bank.messages[foldIdx] = resultMessage(
+            pendingFold.callId,
+            `Folded ${foldOutcome.replacedMessages} earlier messages (reclaimed ~${kb} KB); active brief preserved and full raw outputs remain in orch_memory.`,
+            false,
+          )
+          await emit({ type: 'compacted', text: `Model folded ${foldOutcome.replacedMessages} earlier messages (~${kb} KB).`, replacedMessages: foldOutcome.replacedMessages })
+        } else {
+          const foldIdx = firstResult + pendingFold.entryIndex
+          bank.messages[foldIdx] = resultMessage(
+            pendingFold.callId,
+            `Context fold skipped (${foldOutcome.reason}); message prefix kept intact to preserve prompt cache.`,
+            false,
+          )
+        }
+        mutatedEnd = true
+      }
+      if (mode !== 'step' && lastSettledMsgIndex >= 0 && iterations < maxIterations && toolCalls < maxToolCalls) {
+        const meter = formatExecutionMeter({
+          iteration: iterations,
+          maxIterations,
+          toolCalls,
+          maxToolCalls,
+          contextTokens: stepTokens,
+          contextWindow: transport.context,
+          cacheReadTokens: stepUsage?.cacheReadTokens ?? 0,
+          uncachedInputTokens: stepUsage?.inputTokens ?? 0,
+          cacheWriteTokens: stepUsage?.cacheWriteTokens ?? 0,
+          pricingCliffTokens,
+          elapsedMs: Date.now() - startedAt,
+          timeoutMs: duration,
+          activeJobs: operators.activeJobCount(),
+        })
+        const targetMsg = bank.messages[lastSettledMsgIndex]
+        const prev = visibleText(targetMsg.content)
+        const keptImages = targetMsg.content.filter(b => b?.type === 'image')
+        bank.messages[lastSettledMsgIndex] = resultMessage(
+          targetMsg.toolCallId,
+          `${prev}\n\n${meter}`,
+          lastSettledIsError,
+          keptImages,
+        )
+        mutatedEnd = true
+      }
+      if (deferred.length) {
+        bank.messages.push(...deferred)
+        mutatedEnd = true
+      }
+      if (mutatedEnd) await save()
     }
     return await wrapUp()
   } catch (error) {
@@ -430,6 +639,7 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
     const retryable = transient(error)
     return { ...await finish('error', `Could not safely continue execution${providerCode(error)}${providerDetail(error)}.${retryable ? ' The planner may retry with the same execution memory.' : ' Inspect the route or the last recorded operation before trying again.'}`, { failureKind: classifyFailure(error).kind, failureCode: error?.code ?? 'EXECUTION_ERROR' }), ...(retryable ? { retryable: true } : {}) }
   } finally {
+    try { await operators?.cleanupJobs?.() } catch {}
     try { unsubscribe?.() } finally { active.delete(sessionId) }
   }
 }

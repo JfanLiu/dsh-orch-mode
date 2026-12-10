@@ -1,7 +1,8 @@
-import { operatorBox, serviceOf } from './orch-exec-tools.js'
+import { SYNTHETIC_OPERATORS, operatorBox, serviceOf } from './orch-exec-tools.js'
+import { MCP_GATEWAY_NAME } from './orch-mcp-gateway.js'
+import { isExternalMcpTool } from './orch-policy.js'
 import { throwIfAborted } from './orch-abort.js'
 
-const REPORT = 'report_to_planner'
 const fault = (code, message) => Object.assign(new Error(message), { code })
 
 function sandboxBoundary(realm, session) {
@@ -32,8 +33,6 @@ function taskContext({ agent, agents, boundary, owned, admitted, callId, signal 
         const registry = serviceOf(agent.ctx, 'tools')
         const current = owned.view(agent)
         for (const [name, definition] of admitted) {
-          // No detached activation for conditional tools: an activation can depend on
-          // state that changes after a step, even if the registration remains present.
           if (current.get(name) === definition && registry.executable(name, agent) === definition) selected.set(name, definition)
         }
       } catch { return new Map() }
@@ -43,13 +42,7 @@ function taskContext({ agent, agents, boundary, owned, admitted, callId, signal 
   return Object.freeze({ toolContext: Object.freeze({ agent, callId, toolSet, signal: taskSignal }), dispose })
 }
 
-/**
- * Before acknowledging orch_work, resolve an independent DSH tool admission for
- * one detached delegation. The returned context is only for Orch operators;
- * it is not a transferable ToolRunContext and carries no outer token or signal.
- * Pass the returned signal to the worker; always dispose after it settles.
- */
-export async function prepareAsyncToolContext({ agent, toolContext, allowedTools, access, signal, modelSelection }) {
+export async function prepareAsyncToolContext({ agent, toolContext, allowedTools, access, mode = 'autonomous', signal, modelSelection }) {
   const outerSet = toolContext?.toolSet
   if (!signal || signal === toolContext?.signal || toolContext?.agent !== agent || !outerSet || !agent?.session) {
     throw fault('unavailable', 'Detached execution needs a live planner step and its own cancellation signal.')
@@ -63,10 +56,24 @@ export async function prepareAsyncToolContext({ agent, toolContext, allowedTools
   const submission = AbortSignal.any([signal, toolContext.signal].filter(Boolean))
   throwIfAborted(submission)
   const boundary = sandboxBoundary(realm, agent.session)
-  const original = operatorBox({ agent, toolContext, allowedTools, access, signal: submission })
+  const original = operatorBox({ agent, toolContext, allowedTools, access, mode, signal: submission })
   const admitted = new Map()
+  const isSynthetic = name => SYNTHETIC_OPERATORS.has(name) || (name === 'bash' && !registry.executable('bash', agent, outerSet))
   for (const { name } of original.schemas()) {
-    if (name === REPORT) continue
+    if (name === MCP_GATEWAY_NAME && typeof registry.schemas === 'function') {
+      for (const s of registry.schemas(agent, outerSet)) {
+        if (!isExternalMcpTool(s.name)) continue
+        const mcpDef = registry.executable(s.name, agent, outerSet)
+        if (mcpDef && registry.executable(s.name, agent) === mcpDef) admitted.set(s.name, mcpDef)
+      }
+      continue
+    }
+    if (SYNTHETIC_OPERATORS.has(name)) continue
+    if (name === 'bash' && !registry.executable('bash', agent, outerSet)) {
+      const pwshDef = registry.executable('pwsh', agent, outerSet)
+      if (pwshDef && registry.executable('pwsh', agent) === pwshDef) admitted.set('pwsh', pwshDef)
+      continue
+    }
     const definition = registry.executable(name, agent, outerSet)
     if (definition && registry.executable(name, agent) === definition) admitted.set(name, definition)
   }
@@ -84,9 +91,17 @@ export async function prepareAsyncToolContext({ agent, toolContext, allowedTools
     }
     const current = owned?.view(agent)
     for (const [name, definition] of admitted) {
-      if (current?.get(name) !== definition || registry.executable(name, agent, outerSet) !== definition || original.denial(name)) admitted.delete(name)
+      if (current?.get(name) !== definition || registry.executable(name, agent, outerSet) !== definition || original.denial(name, undefined, { ignoreRequested: true })) {
+        admitted.delete(name)
+      }
     }
-    const rejected = [...new Set(allowedTools ?? [])].filter(name => name === REPORT ? original.denial(name) : !admitted.has(name))
+    const rejected = [...new Set(allowedTools ?? [])].filter(name => {
+      if (isSynthetic(name)) {
+        if (name === 'bash' && !admitted.has('pwsh')) return true
+        return Boolean(original.denial(name))
+      }
+      return !admitted.has(name)
+    })
     if (rejected.length) {
       throw fault('invalid-input', `Requested tools are unavailable for detached execution: ${rejected.slice(0, 8).join(', ')}${rejected.length > 8 ? ', …' : ''}.`)
     }

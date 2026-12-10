@@ -1,14 +1,122 @@
 /** Readable projection; this module receives only final text blocks and selected operator arguments. */
 export const ARCHIVE_CAP = 256 * 1024
+export const OPERATOR_RESULT_CAP = 48_000
 export const PREVIEW_CAP = 12_000
+
+function safeHeadEnd(s, idx) {
+  if (idx <= 0 || idx >= s.length) return Math.max(0, Math.min(idx, s.length))
+  const hi = s.charCodeAt(idx - 1)
+  return hi >= 0xD800 && hi <= 0xDBFF ? idx - 1 : idx
+}
+
+function safeTailStart(s, idx) {
+  if (idx <= 0 || idx >= s.length) return Math.max(0, Math.min(idx, s.length))
+  const lo = s.charCodeAt(idx)
+  return lo >= 0xDC00 && lo <= 0xDFFF ? idx + 1 : idx
+}
 
 export function clipText(s, n, note = '') {
   if (s.length <= n) return s
   const suffix = note ? `; ${note}` : ''
   const marker = `\n[truncated middle; original length ${s.length} characters${suffix}]\n`
-  if (n <= marker.length + 16) return s.slice(0, Math.max(0, n))
-  const head = Math.floor((n - marker.length) * 0.6), tail = n - head - marker.length
-  return s.slice(0, head) + marker + (tail > 0 ? s.slice(-tail) : '')
+  if (n <= marker.length + 16) return s.slice(0, safeHeadEnd(s, Math.max(0, n)))
+  const head = safeHeadEnd(s, Math.floor((n - marker.length) * 0.6))
+  const rawTail = n - head - marker.length
+  const tailStart = rawTail > 0 ? safeTailStart(s, s.length - rawTail) : s.length
+  return s.slice(0, head) + marker + (tailStart < s.length ? s.slice(tailStart) : '')
+}
+
+/**
+ * Bound a model-visible operator output while pointing directly at the archived
+ * `x:N` record and exact middle character offset so `orch_memory` can page in
+ * any omitted span without re-running the command.
+ */
+export function formatOperatorResult(rawBody, ref, { cap = OPERATOR_RESULT_CAP, evidenceHeaderLength = 0 } = {}) {
+  const body = String(rawBody ?? '')
+  if (body.length <= cap) return body
+  const validRef = typeof ref === 'string' && /^x:[\w.:-]{1,150}$/.test(ref) ? ref : undefined
+  if (!validRef) return clipText(body, cap)
+  const hdr = Number.isSafeInteger(evidenceHeaderLength) && evidenceHeaderLength > 0 ? evidenceHeaderLength : 0
+  const capped = body.length > ARCHIVE_CAP
+  const buildNote = offset => capped
+    ? `archived at ${validRef} (capped at ${ARCHIVE_CAP} chars) — read middle via orch_memory({ pages: [{ ref: "${validRef}", offset: ${offset} }] })`
+    : `full output archived at ${validRef} — read middle via orch_memory({ pages: [{ ref: "${validRef}", offset: ${offset} }] })`
+  let note = buildNote(hdr + Math.floor(cap * 0.58))
+  for (let pass = 0; pass < 2; pass++) {
+    const markerLen = `\n[truncated middle; original length ${body.length} characters; ${note}]\n`.length
+    if (cap <= markerLen + 16) break
+    const head = safeHeadEnd(body, Math.floor((cap - markerLen) * 0.6))
+    note = buildNote(hdr + head)
+  }
+  return clipText(body, cap, note)
+}
+
+function formatCompactTokens(tokens) {
+  if (!Number.isFinite(tokens) || tokens <= 0) return ''
+  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${Math.round(tokens)}`
+}
+
+/**
+ * Detect known long-context 2x input pricing cliff thresholds (e.g. 272k on OpenAI
+ * GPT-5.4/GPT-6/Codex routes, 200k on Anthropic Claude / Gemini Pro long-context tiers).
+ */
+export function longContextCliffForModel(provider, model, contextWindow = null) {
+  const p = String(provider ?? '').trim().toLowerCase()
+  const m = String(model ?? '').trim().toLowerCase()
+  if (p === 'openai-codex' || /(?:^|\/)(?:gpt-[56]|codex|o[134])/.test(m)) {
+    if (contextWindow == null || contextWindow > 272_000) return 272_000
+    return null
+  }
+  if (p.includes('anthropic') || /claude|gemini/.test(m)) {
+    if (contextWindow == null || contextWindow > 200_000) return 200_000
+    return null
+  }
+  return null
+}
+
+/**
+ * Single-line trailing execution budget meter appended only to the final tool
+ * result of a continuing turn (append-only in history, preserving prefix KV cache).
+ */
+export function formatExecutionMeter({
+  iteration, maxIterations, toolCalls, maxToolCalls,
+  contextTokens = 0, contextWindow = null,
+  cacheReadTokens = 0, uncachedInputTokens = 0, cacheWriteTokens = 0,
+  pricingCliffTokens = null,
+  elapsedMs = 0, timeoutMs = 0, activeJobs = 0,
+} = {}) {
+  const parts = [
+    `iter=${iteration}/${maxIterations}`,
+    `calls=${toolCalls}/${maxToolCalls}`,
+  ]
+  const tok = formatCompactTokens(contextTokens)
+  if (tok) {
+    const winTok = Number.isSafeInteger(contextWindow) && contextWindow > 0 ? formatCompactTokens(contextWindow) : ''
+    if (winTok) {
+      const pct = Math.min(100, Math.max(0, Math.round((contextTokens / contextWindow) * 100)))
+      parts.push(`ctx=${tok}/${winTok}(${pct}%)`)
+    } else {
+      parts.push(`ctx=${tok}`)
+    }
+  }
+  if (Number.isFinite(cacheReadTokens) && cacheReadTokens > 0) {
+    const denom = (Number.isFinite(uncachedInputTokens) ? uncachedInputTokens : 0)
+      + cacheReadTokens
+      + (Number.isFinite(cacheWriteTokens) ? cacheWriteTokens : 0)
+    if (denom > 0) {
+      parts.push(`cache=${Math.min(100, Math.max(0, Math.round((cacheReadTokens / denom) * 100)))}%`)
+    }
+  }
+  if (Number.isSafeInteger(pricingCliffTokens) && pricingCliffTokens > 0 && contextTokens > 0) {
+    const cliffTok = formatCompactTokens(pricingCliffTokens)
+    if (contextTokens >= pricingCliffTokens) parts.push(`cliff=OVER_2X(>${cliffTok})`)
+    else if (contextTokens >= Math.floor(pricingCliffTokens * 0.85)) parts.push(`cliff=NEAR_2X(${cliffTok})`)
+  }
+  if (timeoutMs > 0) {
+    parts.push(`elapsed=${Math.max(0, Math.round(elapsedMs / 1000))}s/${Math.max(1, Math.round(timeoutMs / 1000))}s`)
+  }
+  if (Number.isSafeInteger(activeJobs) && activeJobs > 0) parts.push(`bg_jobs=${activeJobs}`)
+  return `[meter] ${parts.join(' ')}`
 }
 
 const sensitivePath = /(?:^|[\s/\\"'=])(?:\.env(?:\.[\w-]+)?|\.ssh|\.aws|\.kube|\.netrc|\.npmrc|\.pypirc|\.git-credentials|credentials?\.(?:json|ya?ml|ini|toml|txt|xml)|auth\.json|secrets?\.(?:json|ya?ml|ini|toml|env|txt)|id_(?:rsa|ed25519|ecdsa)|[^\s/\\]+\.(?:p12|pfx|pem|key))(?=$|[\s/\\"';])/i
@@ -37,6 +145,12 @@ function stripSshClientKeyArgs(command) {
 
 export function isSensitiveOperation(call) {
   const a = argsOf(call)
+  if (call?.name === 'batch_ops' && Array.isArray(a.ops)) {
+    return a.ops.some(op => op && typeof op.tool === 'string' && isSensitiveOperation({
+      name: op.tool,
+      arguments: JSON.stringify(op.args && typeof op.args === 'object' ? op.args : {}),
+    }))
+  }
   const paths = [a.file_path, a.path].filter(Boolean).join(' ')
   if (paths && sensitivePath.test(paths)) return true
   if (!isShell(call) || typeof a.command !== 'string') return false
@@ -156,20 +270,46 @@ export function compactEvidenceRefs(refs = [], keep = []) {
 
 export function operatorInput(call) {
   const a = argsOf(call)
+  if (call.name === 'batch_ops' && Array.isArray(a.ops)) {
+    return readable(a.ops.map((op, i) => `${i + 1}. ${op?.tool ?? '?'}`).join(', '), 600)
+  }
+  if (call.name === 'mcp_gateway') {
+    return readable([a.action, a.server, a.tool, a.query].filter(Boolean).join(' '), 600)
+  }
+  if (call.name === 'fold_context') {
+    return typeof a.summary === 'string' ? readable(a.summary.replace(/\r\n?/g, '\n'), 600) : ''
+  }
   const value = isShell(call) ? a.command : ['grep', 'glob'].includes(call.name) ? a.pattern : ['read', 'write', 'edit'].includes(call.name) ? a.file_path : undefined
   return typeof value === 'string' ? readable(value.replace(/\r\n?/g, '\n'), 600) : ''
 }
 
 export function operatorLabel(call) {
   const a = argsOf(call)
+  if (call.name === 'batch_ops' && Array.isArray(a.ops)) {
+    const names = [...new Set(a.ops.map(op => op?.tool).filter(Boolean))].slice(0, 4).join(', ')
+    return `batch_ops (${a.ops.length}${names ? `: ${readable(names, 100)}` : ''})`
+  }
+  if (call.name === 'mcp_gateway') {
+    const target = [a.server, a.tool].filter(Boolean).join('/') || a.query || ''
+    return `mcp_gateway: ${readable([a.action ?? 'query', target].filter(Boolean).join(' '), 120)}`
+  }
+  if (call.name === 'fold_context') {
+    return `fold_context (keep ${Number.isSafeInteger(a.keep_recent_turns) ? a.keep_recent_turns : 1} recent)`
+  }
   const detail = ['read', 'write', 'edit'].includes(call.name) ? a.file_path : ['grep', 'glob'].includes(call.name) ? a.path : a.description
   return typeof detail === 'string' && detail ? `${call.name}: ${readable(detail.replace(/[\r\n]+/g, ' '), 150)}` : call.name
 }
 
-export function operatorEvidence(call, output) {
+export function operatorEvidenceParts(call, output) {
   const a = argsOf(call), label = operatorLabel(call)
-  if (isSensitiveOperation(call)) return `${label}\n${omit}`
+  if (isSensitiveOperation(call)) return { text: `${label}\n${omit}`, headerLength: 0, redacted: true }
   const input = isShell(call) ? a.command : ['grep', 'glob'].includes(call.name) ? a.pattern : undefined
   const operation = typeof input === 'string' ? `${label}\n${readable(input, 4096)}` : label
-  return `${operation}\n${output.includes('\0') ? '[Non-text output omitted.]' : readable(output, ARCHIVE_CAP - operation.length - 1)}`
+  const headerLength = operation.length + 1
+  const body = output.includes('\0') ? '[Non-text output omitted.]' : readable(output, ARCHIVE_CAP - headerLength)
+  return { text: `${operation}\n${body}`, headerLength, redacted: false }
+}
+
+export function operatorEvidence(call, output) {
+  return operatorEvidenceParts(call, output).text
 }

@@ -249,6 +249,42 @@ export function openOrchStore(root, sessionId) {
       if (normalized === null) remove.run(POLICY_OVERRIDE_KEY)
       else save(POLICY_OVERRIDE_KEY, normalized)
     },
+    checkpoints: () => {
+      const list = read('workspace-checkpoints')
+      return Array.isArray(list) ? list : []
+    },
+    getCheckpoint(id = 'latest') {
+      const list = read('workspace-checkpoints')
+      if (!Array.isArray(list) || !list.length) return null
+      if (!id || id === 'latest') return list.at(-1) ?? null
+      return list.find(item => item?.id === id) ?? null
+    },
+    recordCheckpoint(entry) {
+      let created = null
+      transaction(() => {
+        const seq = (read('workspace-checkpoint-seq') ?? 0) + 1
+        save('workspace-checkpoint-seq', seq)
+        const list = Array.isArray(read('workspace-checkpoints')) ? read('workspace-checkpoints') : []
+        created = { id: `cp:${seq}`, at: Date.now(), ...entry }
+        list.push(created)
+        while (list.length > 24) list.shift()
+        save('workspace-checkpoints', list)
+      })
+      return created
+    },
+    addWorkspaceNote(noteText) {
+      if (typeof noteText !== 'string' || !noteText.trim()) return
+      const notes = Array.isArray(read('workspace-notes')) ? read('workspace-notes') : []
+      notes.push(clip(noteText.trim(), 1200))
+      while (notes.length > 6) notes.shift()
+      save('workspace-notes', notes)
+    },
+    consumeWorkspaceNotes() {
+      const notes = read('workspace-notes')
+      if (!Array.isArray(notes) || !notes.length) return []
+      remove.run('workspace-notes')
+      return notes
+    },
     plannerStats: () => readStats(),
     bumpPlannerStat(field, delta = 1) {
       if (!STAT_FIELDS.includes(field) || !Number.isSafeInteger(delta) || delta <= 0) throw new TypeError('Invalid planner stat')

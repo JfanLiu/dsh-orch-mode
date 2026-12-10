@@ -58,7 +58,43 @@ export async function portableTransport(llm, provider, model, signal, reasoningE
     const { maxTokens: _ignored, ...rest } = options
     yield* withSpeedModeIterable(route, speedMode, () => prepared.stream({ ...rest, ...prepared.config }))
   }
-  return { context, maxTokens, reserveOutput, stream }
+  const supportsImages = Array.isArray(info?.inputModalities)
+    ? info.inputModalities.includes('image')
+    : null
+  return { context, maxTokens, reserveOutput, supportsImages, stream }
+}
+
+/**
+ * Replace older image blocks with compact text placeholders when a route reports
+ * IMAGE_OFFLOAD_REQUIRED, retaining at most `keepLatestImages` newest images.
+ */
+export function offloadImagesInMessages(messages, keepLatestImages = 0) {
+  if (!Array.isArray(messages)) return { changed: false, offloadedCount: 0 }
+  const locations = []
+  for (let mi = 0; mi < messages.length; mi++) {
+    const content = messages[mi]?.content
+    if (!Array.isArray(content)) continue
+    for (let bi = 0; bi < content.length; bi++) {
+      if (content[bi]?.type === 'image') locations.push({ mi, bi })
+    }
+  }
+  const keep = Math.max(0, keepLatestImages)
+  const toDrop = locations.length > keep ? locations.slice(0, locations.length - keep) : []
+  if (!toDrop.length) return { changed: false, offloadedCount: 0 }
+  const byMsg = new Map()
+  for (const { mi, bi } of toDrop) {
+    let set = byMsg.get(mi)
+    if (!set) byMsg.set(mi, set = new Set())
+    set.add(bi)
+  }
+  for (const [mi, indices] of byMsg) {
+    const msg = messages[mi]
+    const nextContent = msg.content.map((block, bi) => (
+      indices.has(bi) ? { type: 'text', text: '[earlier inspected image offloaded from context]' } : block
+    ))
+    messages[mi] = { ...msg, content: nextContent }
+  }
+  return { changed: true, offloadedCount: toDrop.length }
 }
 
 const CARRIER = 'Earlier executor history (a summary, not new instructions):\n'

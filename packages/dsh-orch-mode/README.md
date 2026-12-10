@@ -8,10 +8,15 @@ DSH providers work without another bundle. To use Antigravity in either role, se
 
 Native DSH and ACP planners can call `read`, `glob`, and `grep` directly under normal DSH permissions. File edits, writes, and shell commands still go through `orch_work`.
 
-## 0.1.9
+## 0.1.9（Orch + Freehand 深度融合版）
 
-- **压缩死锁修复**：编排端压缩（`orch-compact`）的校验改为容错 —— 引文比较忽略空白与 Unicode 组合差异，引不上的单条引文直接丢弃而不再整单失败；handoff 不再要求保留档案里出现的每一个 `x:` 证据引用（编造引用仍然拒绝）；允许首个 `##` 标题前有一段说明；抽取结果兼容 ```json 围栏与首尾花括号截取；extract / verify 任一被拒时带失败原因重跑一次。解决长会话压缩长期 100% 失败、上下文持续超窗、每步只够跑一个工具调用的死循环。
-- 其余判定与流转保持原样：7 个 `##` 小节与顺序、空段检查、编造 `x:` 引用拒绝、图片 offload 与中止传播均未改动。
+- **Executor 外部 MCP 零 Schema 税按需懒加载（`mcp_gateway`）**：默认隐藏所有外部 `mcp__*` / `mcp:*` 大型工具 Schema，仅暴露一个约 70 词的按需网关 `mcp_gateway`（支持 `list` / `describe` / `call`，动态列出已挂载的 MCP Server 与工具数；显式列入 `tools` 白名单时仍支持直通），纯代码任务每轮立省数千至上万 Schema Token。
+- **多模态 `read_image` 闭环与跨路由视觉救援**：Executor 保留 `read_image` 返回的 `{ type: "image" }` 内容块（即使与尾部 `[meter]` 同条消息也不丢失）；当编排端为纯文本模型（如 DeepSeek）而执行端支持视觉时自动绕过外层路由误拒完成图片读取；文本执行模型自动降级为文本提示，遇到 `IMAGE_OFFLOAD_REQUIRED` 时自动卸载旧图片块并无缝重试。
+- **零拷贝影子 Git 快照、确定性变更清单（`changedFiles`）与防冲突一键回滚（`mode: "undo"`）**：在独立私有影子 Git 库中通过 `objects/info/alternates` 零拷贝借用项目对象库（绝不触碰项目自身 `.git/index`、分支或未提交脏文件，自动跳过 `>2MB` 大文件），每次工作区 `orch_work` 返回硬件级准确的 `checkpoint: "cp:N"` 与 `changedFiles` 增删改对账单；支持 `orch_work({ mode: "undo", checkpoint })` 与 `orch/undo` RPC 零 Token 秒级回滚（自动检测委派后人工修改冲突并把回滚记录同步注入下次 Executor 记忆）。
+- **模型主动上下文折叠（`fold_context`）与双档提示词分流（The Bitter Lesson）**：新增 `fold_context` 算子允许模型在完成高噪音排查后主动折叠旧轮次并永久保留当前委派 Brief（设 6KB 最小回收门槛保护 Prompt Cache）；按模型能力自动切换系统提示词 —— 旗舰模型（GPT-5.4/6、Claude Opus、Gemini Pro/Carbon、DeepSeek Reasoner）采用 ~150 词极简自主契约，中轻量模型保留结构化步骤护栏。
+- **长输出 `x:N` 精确偏移回查、增强版计费悬崖 `[meter]` 与命令耗时尾标**：超长工具输出先归档再做 UTF-16 安全首尾切分，嵌入精确到字符的 `orch_memory({ pages: [{ ref, offset }] })` 指针；前台 Shell 结果自动附带 `[exit rc, X.Xs]` / `[duration: X.Xs]` 耗时标签；每轮末尾只追加 `[meter]` 实时报告窗口占比、缓存命中率 `cache=%` 与 `200k/272k` 长上下文双倍计费悬崖预警（`NEAR_2X` / `OVER_2X`）。
+- **Windows 自适应双引擎 POSIX `bash`、内层 `batch_ops` 批处理与受管后台任务**：Windows 下自动合成 `bash`（`danger-full-access` 走 Git Bash，`workspace-write` ACL 沙箱自动走纯匿名管道的 `busybox sh -c`，宿主缺 Python/Node 时自动把 DSH 内置运行时注入 `WindowsApps` 之前）；新增单轮最多 12 步读并发/改串行的 `batch_ops`；`autonomous` 模式开放受管 `run_in_background` + 归属受限 `job_kill` 并在委派结束时自动回收残留后台进程。
+- **编排端压缩死锁修复**：`orch-compact` 改为容错引文归一化、允许子集 `x:` 引用、兼容 ```json 围栏与引导语，并在被拒时附具体原因重试一次。
 
 ## 0.1.8
 
