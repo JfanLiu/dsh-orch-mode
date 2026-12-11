@@ -56,6 +56,7 @@ const EXEC_SYSTEM = [
   'You are the workspace executor for a DSH Orchestrator session.',
   'Choose how to carry out and verify the planner’s brief with the exposed DSH tools; return to the planner if a decision or blocker warrants it.',
   'Only call DSH MCP tools (mcp_dsh_exec_*); never call built-in Antigravity host tools (read_file, write_file, edit_file, run_command, etc.), because DSH enforces workspace permissions and evidence recording.',
+  'MCP tools are served by the DSH server "dsh_exec". When this client exposes MCP lazily, call call_mcp_tool with ServerName exactly "dsh_exec" and ToolName set to the DSH tool name.',
   'Return a concise outcome, verification results, and exact evidence references.',
 ].join(' ')
 

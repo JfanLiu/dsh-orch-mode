@@ -506,9 +506,16 @@ export function createAcpBridge(options = {}) {
 
     if (!binding) {
       const allowed = allowedServers ?? new Set([...DEFAULT_ALLOWED_SERVERS, ...servers.map(s => s.name).filter(Boolean)])
-      const metaSystem = systemPrompt && worker.capabilities?.antigravity?.systemPrompt?.append
-        ? { _meta: { antigravity: { systemPrompt: { append: systemPrompt } } } }
-        : {}
+      // Antigravity 1.5.28+ exposes client-configured MCP tools lazily through a
+      // single `call_mcp_tool` unless the editor opts back into eager schemas. DSH
+      // prompts, permission names and tool routing are all built on the eager
+      // per-tool names, so ask for them explicitly; clients that predate the flag
+      // simply ignore the extra _meta field.
+      const antigravityMeta = { eagerMcpServers: true }
+      if (systemPrompt && worker.capabilities?.antigravity?.systemPrompt?.append) {
+        antigravityMeta.systemPrompt = { append: systemPrompt }
+      }
+      const metaSystem = { _meta: { antigravity: antigravityMeta } }
       const hostDir = ensureAgentHostDir()
       const open = (method, params = {}) => waitWithSignal(
         bounded(worker.proc.request(method, { cwd: hostDir, mcpServers: servers, ...params, ...metaSystem }, signal),
