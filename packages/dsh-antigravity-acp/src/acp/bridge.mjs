@@ -332,7 +332,9 @@ export function createAcpBridge(options = {}) {
           const chosen = Array.isArray(params?.options) ? params.options.find(o => o?.optionId === selected) : null
           if (!chosen || (chosen.kind !== 'allow_always' && chosen.kind !== 'allow_once')) {
             const name = params?.toolCall?.name || params?.toolCall?.title || 'unknown'
-            diag(`ACP permission denied non-DSH tool (session=${binding.key} tool=${JSON.stringify(name)})`)
+            const raw = params?.toolCall?.rawInput
+            const shape = raw && typeof raw === 'object' ? ` rawKeys=${JSON.stringify(Object.keys(raw))}` : ''
+            diag(`ACP permission denied non-DSH tool (session=${binding.key} tool=${JSON.stringify(name)}${shape})`)
           }
           return decision
         },

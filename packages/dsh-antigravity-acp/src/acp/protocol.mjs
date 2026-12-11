@@ -125,6 +125,35 @@ export function parseConfigOptions(options) {
   return out
 }
 
+/**
+ * Antigravity 1.5.28+ loads client-configured MCP servers lazily: every call arrives as
+ * a single `call_mcp_tool` whose `rawInput` names the real server and tool, instead of
+ * one `mcp_<server>_<tool>` per tool. Resolve that target so the same admission rules
+ * still apply. Older clients never take this path.
+ */
+function lazyMcpTarget(toolCall) {
+  const raw = toolCall?.rawInput
+  let input = raw
+  if (typeof raw === 'string') {
+    try { input = JSON.parse(raw) } catch { return null }
+  }
+  if (!isPlainObject(input)) return null
+  const read = wanted => {
+    for (const [key, value] of Object.entries(input)) {
+      if (typeof value !== 'string') continue
+      if (key.replace(/[^a-z0-9]/gi, '').toLowerCase() === wanted) return value.trim()
+    }
+    return null
+  }
+  const server = read('servername') ?? read('server') ?? read('mcpserver') ?? read('serverid')
+  const tool = read('toolname') ?? read('tool') ?? read('toolid')
+  return server && tool ? { server, tool } : null
+}
+
+function admitsServer(admitted, server) {
+  return admitted instanceof Set ? admitted.has(server) : admitted.includes(server)
+}
+
 function matchAdmittedMcpTool(toolCall, admitted) {
   if (!isPlainObject(toolCall)) return null
   const candidates = []
@@ -140,6 +169,11 @@ function matchAdmittedMcpTool(toolCall, admitted) {
       const tool = raw.slice(prefix.length)
       if (MCP_TOOL_NAME_RE.test(tool)) return { server, tool, fullName: raw }
     }
+  }
+  // Lazy dispatcher: the concrete target lives in rawInput.
+  const lazy = candidates.some(raw => /(?:^|[^a-z0-9])call_mcp_tool$/i.test(raw)) ? lazyMcpTarget(toolCall) : null
+  if (lazy && admitsServer(admitted, lazy.server) && MCP_TOOL_NAME_RE.test(lazy.tool)) {
+    return { server: lazy.server, tool: lazy.tool, fullName: `call_mcp_tool:${lazy.server}/${lazy.tool}` }
   }
   return null
 }
