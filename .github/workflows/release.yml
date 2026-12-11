@@ -90,10 +90,18 @@ jobs:
         run: |
           V="${TAG#v}"
           DIR="release/acp-orch-${V}"
+          DRAFT_IDS="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" --jq ".[] | select(.draft == true and .name == \"${TAG}\" and .tag_name != \"${TAG}\") | .id" 2>/dev/null || true)"
+          for ID in $DRAFT_IDS; do
+            echo "Removing detached draft release id=$ID for $TAG"
+            gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${ID}" 2>/dev/null || true
+          done
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "Release $TAG already exists; refreshing notes and assets"
             if [ -s release-notes.md ]; then
-              gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file release-notes.md
+              gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --notes-file release-notes.md \
+                || gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file release-notes.md
+            else
+              gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false || true
             fi
           elif [ -s release-notes.md ]; then
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --title "$TAG" --notes-file release-notes.md
@@ -106,4 +114,4 @@ jobs:
             "$DIR/dsh-antigravity-acp-${V}.tgz" \
             "$DIR/SHA256SUMS.txt" \
             --clobber
-          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json tagName,assets --jq '{tag: .tagName, assets: [.assets[].name]}'
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json tagName,isDraft,assets --jq '{tag: .tagName, isDraft: .isDraft, assets: [.assets[].name]}'
