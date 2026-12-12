@@ -21,6 +21,9 @@
             name: '@deepseek-ai/dsh-time-context'
           - id: orch-tools
             name: dsh-orch-mode/tools
+            config:
+              # on-demand: search/load; native: stock DSH catalog; off: no skill tool or gestures.
+              skillMode: on-demand
           - id: tool-bash
             name: '@deepseek-ai/dsh-tool-bash'
             disabled: !!js process.platform === 'win32'
@@ -50,8 +53,6 @@
             config:
               customSkillDirs:
                 - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
-          - id: tool-skill
-            name: '@deepseek-ai/dsh-tool-skill'
           - id: command-goal
             name: '@deepseek-ai/dsh-command-goal'
           - id: tool-goal
