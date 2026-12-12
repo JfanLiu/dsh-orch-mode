@@ -540,7 +540,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
             bindExecutor(child) { liveChildren.set(controller,child); return ()=>liveChildren.delete(controller) },
           }
           db.markChat()
-          const task = trackRun(db,controller.signal,()=>execution.run(agent, () => runNativeExecutor(request))).then(result=>{
+          const task = execution.run(agent, () => runNativeExecutor(request)).then(result=>{
             if (result.status !== 'completed') throw new Error(result.text)
           }).catch(err=>{
             if (!controller.signal.aborted) {

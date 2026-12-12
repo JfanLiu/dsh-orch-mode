@@ -43,9 +43,9 @@ export async function trackRun(db,signal,run) {
 }
 
 export function runState(db,busy) {
-  const run=db.lastRun?.(), receipt=db.receipt?.()
+  const run=db.lastRun?.(), receipt=db.receiptMeta?.()
   const last=run?.status ?? receipt?.status ?? 'idle'
   const status=busy?'running':last==='running'?'interrupted':last
-  return {busy,status,startedAt:run?.startedAt,finishedAt:busy?undefined:run?.finishedAt,
-    unread:!!receipt && !receipt.read && receipt.status!=='running',intervened:!!db.chatChanged?.()}
+  return {busy,status,startedAt:busy && run?.status!=='running' ? undefined : run?.startedAt,finishedAt:busy?undefined:run?.finishedAt,
+    unread:!!receipt && !receipt.read && (!busy || receipt.status!=='running'),intervened:!!db.chatChanged?.()}
 }

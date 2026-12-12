@@ -29,12 +29,17 @@ export function validateRoster(members) {
 
 // Creating a group into a pristine 1:1 session uses its existing empty slot.
 // An established executor never silently changes identity or loses its history.
+function emptyDefault(db) {
+  const slots=roster(db)
+  return slots.length===1 && slots[0].id===MAIN && slots[0].name==='默认' && !slots[0].duty && !db.childSessionId()
+}
 export function planAdd(db, entries, group) {
   const members = roster(db).slice()
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_TEAM) throw invalid('Specify 1–12 executors.')
-  const reuse = group && !db.team()?.members && !db.childSessionId()
-  if (reuse) members.shift()
+  const reuse = group && emptyDefault(db)
+  const prior = reuse ? members.shift() : null
   const added = entries.map(({name,duty}, i)=>({ id:reuse && !i ? MAIN : randomUUID(), name, duty:duty ?? '' }))
+  if (prior?.tags) added[0].tags=prior.tags
   return { members:validateRoster([...members,...added]), added }
 }
 
@@ -66,7 +71,7 @@ export function authorize(session, db, entries) {
   const text=wording(event), match=text.match(imperative)
   // The request verb is anchored. Words such as 分析 and 翻译 after it can be
   // member names or duties, not a reason to discard an explicit instruction.
-  if (!match ? blocked.test(text) : /[?？]|撤销|取消创建|别建|不要(?:再)?(?:创建|新建|添加|加|开)|禁止(?:创建|新增)|改为不建|\b(?:don't|never) create\b/i.test(text)) return deny()
+  if (!match ? blocked.test(text) : /[?？]|(?:如果|假如|假设|若是|例如|举例|示例|仅当|除非|前提是|条件是|暂不执行|先别|先不|等到)|\b(?:if|unless|example|provided that)\b|撤销|取消创建|别建|不要(?:再)?(?:创建|新建|添加|加|开)|禁止(?:创建|新增)|改为不建|\b(?:don't|never) create\b/i.test(text)) return deny()
   if (!match) {
     if (!saved.max || roster(db).length+entries.length>saved.max || entries.some(e=>e.model)) return deny()
     return {seq:event.seq,group:false,wording:''}
@@ -81,6 +86,6 @@ export function authorize(session, db, entries) {
     if (requested.length!==entries.length || entries.some(e=>!requested.includes(norm(e.name)))) return deny()
   }
   if (!names && /名字|名叫|命名|分别叫|指定|分别是|named|called/i.test(text)) return deny()
-  if (group && /总共|总数|共计|in total/i.test(text) && (db.childSessionId() || saved.members)) return deny()
+  if (group && /总共|总数|共计|in total/i.test(text) && !emptyDefault(db)) return deny()
   return {seq:event.seq,group,wording:text}
 }

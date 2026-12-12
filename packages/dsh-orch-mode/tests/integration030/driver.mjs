@@ -141,6 +141,9 @@ async function run(ctx, adapter) {
       const direct = {sessionId:parent,childId:adapter.child,action:'send',text:'DIRECT_SECRET'}
       const rpc = args=>adapter.host.rpc('orch/chat',args)
       assert.equal((await rpc({...direct,childId:'wrong'})).ok,false)
+      const readBoard=async()=> (await adapter.host.rpc('orch/board',{sessionId:parent})).value.executors[0]
+      const priorRun=await readBoard()
+      assert.ok(priorRun.finishedAt)
       const sent=await rpc(direct)
       assert.ok(sent.ok,JSON.stringify(sent))
       assert.equal((await rpc(direct)).error.code,'orch-busy')
@@ -152,6 +155,7 @@ async function run(ctx, adapter) {
       assert.ok(page.value.messages.some(m=>m.role==='planner' && m.text.includes('Perform check 1')),JSON.stringify(page.value))
       assert.ok(page.value.messages.some(m=>m.role==='user' && m.text==='DIRECT_SECRET'))
       assert.ok(page.value.messages.some(m=>m.role==='assistant' && m.text==='DIRECT_REPLY'))
+      assert.equal((await readBoard()).finishedAt,priorRun.finishedAt,'direct chat must not overwrite last delegation')
       console.log('ORCH_DIRECT_OK')
       const changed = await ctx.get('dshOrchMode').rpc('orch/policy', { sessionId: parent, scope: 'session', mode: 'full' })
       assert.ok(changed.ok, JSON.stringify(changed.error))

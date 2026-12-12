@@ -51,3 +51,31 @@ test('member annotations are independent from runtime, atomic and clearable',()=
   assert.deepEqual(team.list(s,{},true)[0].tags,[])
   assert.equal(runState({lastRun:()=>({status:'running'})},false).status,'interrupted')
 })
+
+test('conditional creation is not an immediate human grant',()=>{
+  for(const end of ['如果测试通过','举例而已','假如后续需要']) {
+    const {db}=fixture()
+    assert.throws(()=>authorize(session(exact+end),db,entries))
+  }
+})
+test('an approved route belongs only to the named executor, independent of tool order',()=>{
+  const {team}=fixture(),s=session(exact+'架构分析用 GPT-6.2 Astra，测试审查用 GPT-6.3 Astra。')
+  team.add(s,{},[entries[2],entries[0],{...entries[1],model:models[2].id}])
+  assert.deepEqual(team.list(s,{}).map(m=>m.selection),[models[0].id,models[2].id,models[1].id])
+  const other=fixture(),s2=session(exact+'开发实现用 GPT-6.3 Astra，其他人不要用 GPT-6.2 Astra。')
+  other.team.add(s2,{},entries)
+  assert.deepEqual(other.team.list(s2,{}).map(m=>m.selection),[models[1].id,models[0].id,models[1].id])
+})
+test('tagging the unused main before grouping does not add a fourth executor',()=>{
+  for(const clear of [true,false]) {
+    const {team,db}=fixture(),s=session(exact)
+    setTags(db,[{name:'默认',tags:[{text:'P1'}]}]);if(clear)setTags(db,[{name:'默认',tags:[]}])
+    team.add(s,{},entries)
+    assert.equal(team.list(s,{}).length,3)
+    assert.equal(team.list(s,{})[0].tags.length,clear?0:1)
+  }
+})
+test('stale work is still unread and board never loads handoff text',()=>{
+  const view=runState({receipt:()=>assert.fail(),receiptMeta:()=>({status:'running'})},false)
+  assert.equal(view.status,'interrupted');assert.equal(view.unread,true)
+})

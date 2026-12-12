@@ -4,6 +4,39 @@ import { executorRoute } from './orch-executor.js'
 
 const modelKey = s => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[\s_-]/g,'')
 
+// Resolve human assignments independently of the order proposed by the planner.
+function requestedModels(text,entries,models) {
+  const result=new Map(), names=entries.map(e=>modelKey(e.name))
+  if (!text) return result
+  const match=value=>{
+    const candidates=models.filter(m=>!m.external && [m.id,m.model,m.name].some(s=>s && modelKey(s)===value))
+    return candidates.length===1 ? candidates[0] : null
+  }
+  const parts=text.normalize('NFKC').toLowerCase().split(/[。;！!\n]/)
+  for (const sentence of parts) {
+    const ordered=sentence.match(/分别(?:使用|用|采用|指定为|为)\s*(.+)$/)
+    if (ordered) {
+      const prefix=modelKey(text.slice(0,text.indexOf(ordered[0].slice(0,2))))
+      const order=names.map(n=>[n,prefix.indexOf(n)]).sort((a,b)=>a[1]-b[1])
+      const picks=ordered[1].split(/[,、]/).map(s=>match(modelKey(s)))
+      if (order[0][1]>=0 && picks.length===order.length && picks.every(Boolean)) order.forEach(([name],i)=>result.set(name,picks[i]))
+      continue
+    }
+    for (const clause of sentence.split(/[,、]/)) {
+      const part=modelKey(clause)
+      const all=part.match(/^(?:全部|全员|统一|都|均)(?:使用|采用|用)(.+)$/)
+      if (all && match(all[1])) { for(const name of names)result.set(name,match(all[1])); continue }
+      const item=part.replace(/^.*?(?:执行者|执行模型|执行器):/,'')
+      for (const name of names) {
+        if (!item.startsWith(name)) continue
+        const target=match(item.slice(name.length).replace(/^(?:使用|采用|用|指定为|模型为|:|—|=|→)/,''))
+        if(target) result.set(name,target)
+      }
+    }
+  }
+  return result
+}
+
 export function createMembers({ storeFor, open, catalog, selection, busy, select, controlsFor }) {
   const key = (session, member) => slotKey(session.id,member.id)
   const dbFor = (session, member) => member.id === MAIN ? storeFor(session) : open(key(session,member))
@@ -32,13 +65,14 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
     if (!fromUI) added.forEach((m,i)=>{if(entries[i].tags!==undefined) m.tags=cleanTags(entries[i].tags)})
     const grantSeq=grant?.seq ?? prev.grantSeq
     const models=catalog(),fallback=selection(db,models,session,agent)
+    const assignments=requestedModels(grant?.wording,entries,models)
     const routes=entries.map(entry=>{
-      if (!grant || !entry.model || entry.model===fallback) return native(entry.model || fallback,models)
-      const requested=modelKey(grant.wording)
-      const allowed=models.filter(m=>!m.external && [m.model,m.name].some(label=>label && requested.includes(modelKey(label))))
-      // Never let an unsolicited model recommendation veto an authorized roster.
-      if (!allowed.length) return native(fallback,models)
-      return native(entry.model,allowed)
+      if (!grant) return native(entry.model || fallback,models)
+      const target=assignments.get(modelKey(entry.name)) ?? native(fallback,models)
+      const excluded=modelKey(grant.wording).split(/[,、。;\n]/).some(c=>
+        /(?:不要|不用|禁用|不允许|禁止|排除|(?<!分)别用|不得|notuse|avoid)/.test(c) && c.includes(modelKey(target.model)))
+      if (excluded) throw invalid('An excluded model would be selected. Specify each executor and its model explicitly.')
+      return target
     })
     if ((roster(db).length===1 && busy.has(session.id)) || added.some(m=>busy.has(key(session,m)))) throw invalid('Executor busy.')
     added.forEach((m,i)=>{

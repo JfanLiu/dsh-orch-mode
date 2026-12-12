@@ -82,6 +82,7 @@ export function openOrchStore(root, sessionId) {
     CREATE TABLE IF NOT EXISTS meter(role TEXT NOT NULL, id TEXT NOT NULL, operation TEXT NOT NULL, sample TEXT NOT NULL, at INTEGER, PRIMARY KEY(role,id));`)
   try { db.exec('ALTER TABLE meter ADD COLUMN at INTEGER') } catch {}
   const get = db.prepare('SELECT v FROM state WHERE k=?')
+  const receiptMeta = db.prepare("SELECT json_extract(v,'$.status') AS status,json_extract(v,'$.read') AS read FROM state WHERE k='team-receipt'")
   const put = db.prepare('INSERT OR REPLACE INTO state(k,v) VALUES (?,?)')
   const read = k => { const row = get.get(k); return row ? JSON.parse(row.v) : null }
   const save = (k, v) => put.run(k, JSON.stringify(v))
@@ -204,6 +205,7 @@ export function openOrchStore(root, sessionId) {
     indexActivity: (call, slot) => save('activity-owner:' + call,slot),
     lastRun: () => read('executor-last-run'),
     saveRun: value => save('executor-last-run',value),
+    receiptMeta: () => receiptMeta.get(),
     receipt: () => read('team-receipt'),
     saveReceipt: value => save('team-receipt', value),
     markChat: () => save('direct-turn',true),
