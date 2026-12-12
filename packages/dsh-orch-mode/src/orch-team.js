@@ -64,7 +64,9 @@ export function authorize(session, db, entries) {
   const deny=()=>{throw invalid('Ask for an explicit request such as 创建两个执行者 Red 和 Blue, or use the executor menu.')}
   if (!event) return deny()
   const text=wording(event), match=text.match(imperative)
-  if (blocked.test(text)) return deny()
+  // The request verb is anchored. Words such as 分析 and 翻译 after it can be
+  // member names or duties, not a reason to discard an explicit instruction.
+  if (!match ? blocked.test(text) : /[?？]|撤销|取消创建|别建|不要(?:再)?(?:创建|新建|添加|加|开)|禁止(?:创建|新增)|改为不建|\b(?:don't|never) create\b/i.test(text)) return deny()
   if (!match) {
     if (!saved.max || roster(db).length+entries.length>saved.max || entries.some(e=>e.model)) return deny()
     return {seq:event.seq,group:false,wording:''}
@@ -73,6 +75,11 @@ export function authorize(session, db, entries) {
   const group=!/增加|新增|添加|加|再|额外|\badd\b/i.test(match[0])
   const names=entries.every(e=>typeof e?.name==='string' && text.slice(match[0].length).toLowerCase().includes(norm(e.name)))
   if (match[2] ? number(match[2])!==entries.length : !names) return deny()
+  const enumerated = text.slice(match[0].length).match(/^\s*:\s*([^。;\n]+)/)?.[1]
+  if (enumerated?.includes('、') && enumerated.split('、').every(n=>/^[\p{L}\p{N}_.-]{1,40}$/u.test(n.trim()))) {
+    const requested=enumerated.split('、').map(norm)
+    if (requested.length!==entries.length || entries.some(e=>!requested.includes(norm(e.name)))) return deny()
+  }
   if (!names && /名字|名叫|命名|分别叫|指定|分别是|named|called/i.test(text)) return deny()
   if (group && /总共|总数|共计|in total/i.test(text) && (db.childSessionId() || saved.members)) return deny()
   return {seq:event.seq,group,wording:text}

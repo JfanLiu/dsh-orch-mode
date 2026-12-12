@@ -1,6 +1,8 @@
 import { MAIN, roster, slotKey, memberOf, planAdd, validateRoster, authorize, invalid } from './orch-team.js'
 import { executorRoute } from './orch-executor.js'
 
+const modelKey = s => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[\s_-]/g,'')
+
 export function createMembers({ storeFor, open, catalog, selection, busy, select, controlsFor }) {
   const key = (session, member) => slotKey(session.id,member.id)
   const dbFor = (session, member) => member.id === MAIN ? storeFor(session) : open(key(session,member))
@@ -17,7 +19,7 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
   }
   function native(model, models) {
     const exact=models.filter(m=>!m.external && m.id===model)
-    const named=models.filter(m=>!m.external && [m.name,m.model].some(s=>s?.toLowerCase()===model?.toLowerCase()))
+    const named=models.filter(m=>!m.external && [m.name,m.model].some(s=>s && modelKey(s)===modelKey(model)))
     const target=exact[0] ?? (named.length===1 ? named[0] : undefined)
     if (!target) throw invalid('Select an unambiguous native model ID from orch_manage list.')
     return target
@@ -29,9 +31,12 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
     const grantSeq=grant?.seq ?? prev.grantSeq
     const models=catalog(),fallback=selection(db,models,session,agent)
     const routes=entries.map(entry=>{
-      const route=native(entry.model || fallback,models)
-      if (grant && route.id!==fallback && ![route.model,route.name].some(label=>label && grant.wording.toLowerCase().includes(label.toLowerCase()))) throw invalid('An explicit model request is required to override the inherited executor model.')
-      return route
+      if (!grant || !entry.model || entry.model===fallback) return native(entry.model || fallback,models)
+      const requested=modelKey(grant.wording)
+      const allowed=models.filter(m=>!m.external && [m.model,m.name].some(label=>label && requested.includes(modelKey(label))))
+      // Never let an unsolicited model recommendation veto an authorized roster.
+      if (!allowed.length) return native(fallback,models)
+      return native(entry.model,allowed)
     })
     if ((roster(db).length===1 && busy.has(session.id)) || added.some(m=>busy.has(key(session,m)))) throw invalid('Executor busy.')
     added.forEach((m,i)=>{
