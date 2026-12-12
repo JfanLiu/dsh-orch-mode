@@ -1,0 +1,2 @@
+# Orch · DSH 0.3
+基线 975a63dc322110a5b4cc0ade90f2fbe407f81d68 (JfanLiu/dsh-orch-mode main)。输入：用户的 Planner 任务、独立模型路由和权限策略。输出：packages/dsh-orch-mode 可打包插件，固定规划与执行角色、统一运行时、分离可控记忆、极简 shell 与通讯、内联执行卡。验证命令：在仓库根用 Node 24.22.3 执行 `node --test packages/dsh-orch-mode/tests/*.test.mjs`。不发布、不开新服务器、不改旧 profile；不重构 ACP 插件。

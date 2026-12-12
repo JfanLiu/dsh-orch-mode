@@ -1,6 +1,6 @@
 {
   "name": "dsh-orch-mode",
-  "version": "0.1.9",
+  "version": "0.2.0-dev.0",
   "description": "Pure two-model Orchestrator mode for DeepSeek Harness with standard DSH modes and external route support",
   "type": "module",
   "license": "MIT",
@@ -40,13 +40,13 @@
   },
   "engines": {
     "node": ">=24.9.0",
-    "dsh": "0.2.2-rc.5"
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-client-connection": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-home-paths": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5"
+    "@deepseek-ai/dsh-client-connection": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-home-paths": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-client-connection": {
@@ -63,14 +63,15 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-client-connection": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-home-paths": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
-    "tsdown": "0.22.2"
+    "@deepseek-ai/dsh": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-app-boot": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-client-connection": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1"
   },
   "scripts": {
-    "build": "tsdown --config tsdown.config.mjs",
+    "build": "node --check lib/client.js && node --test tests/dsh030.test.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "packageManager": "pnpm@11.28.5",

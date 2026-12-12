@@ -1,0 +1,18 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { evaluatePluginCompatibility } from '@deepseek-ai/dsh-app-boot'
+import manifest from '../package.json' with { type: 'json' }
+import { existsSync } from 'node:fs'
+
+test('actual host accepts manifest, entry points load, distribution files exist', async () => {
+  assert.equal(evaluatePluginCompatibility(manifest), undefined)
+  assert.ok(evaluatePluginCompatibility(manifest, {}, '0.2.2-rc.5'))
+  for (const [key, path] of Object.entries(manifest.exports)) {
+    if (path.includes('*')) continue
+    assert.ok(existsSync(new URL('../' + path, import.meta.url)), path)
+    if (path.endsWith('.js') && key !== './client') {
+      const plugin = await import('../' + path)
+      assert.ok(plugin.apply || plugin.default, key)
+    }
+  }
+})
