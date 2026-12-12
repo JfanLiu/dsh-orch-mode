@@ -198,6 +198,8 @@ export function openOrchStore(root, sessionId) {
   const activity = openActivityLog(db, scrub)
   return {
     activity,
+    team: () => read('executor-roster'),
+    saveTeam: value => save('executor-roster', value),
     childSessionId: () => read('executor-child-session'),
     setChildSessionId: id => save('executor-child-session', id),
     humanCursor: () => read('executor-human-cursor'),
