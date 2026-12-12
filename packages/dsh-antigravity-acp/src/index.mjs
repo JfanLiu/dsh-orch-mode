@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
 import { createAcpBridge } from './acp/bridge.mjs'
 import { registerNormalAdapter } from './normal-adapter.mjs'
+import { sessionStore } from './session-store.mjs'
 import { createTurnRunner } from './turn-runner.mjs'
 import { findCommand, registerSettings } from './settings.mjs'
 import { configureDiag, diag, logLine, resolveLogger } from './log.mjs'
@@ -20,8 +21,9 @@ export const Config = Schema.object({
   geminiDir: Schema.string().default('.gemini').description('Gemini CLI config directory name passed to Antigravity ACP.'),
   enableNormalMode: Schema.boolean().default(true).description('Register the shared DSH 0.3 model route for chat and Orch.'),
   normalModeTools: Schema.boolean().default(true).description('Expose only DSH-admitted tools to the official CLI on this route.'),
-  promptTimeoutMs: Schema.number().default(180_000).description('Inactivity deadline (ms) while waiting for model progress within a prompt step. Default 180000 (3 min).'),
-  firstEventTimeoutMs: Schema.number().default(90_000).description('Deadline (ms) waiting for the first model event of a prompt. Default 90000 (90s).'),
+  contextWindow: Schema.number().min(1024).default(131072).description('DSH history budget for model switching, not a provider capacity claim.'),
+  promptTimeoutMs: Schema.number().default(600_000).description('Inactivity deadline (ms) while waiting for model progress within a prompt step. Default 600000 (10 min).'),
+  firstEventTimeoutMs: Schema.number().default(300_000).description('Deadline (ms) waiting for the first model event of a prompt. Default 300000 (5 min).'),
 })
 
 const PATCH_HINT = 'set it under `- id: dsh-antigravity-acp` in the profile\'s cordis.patch.yml'
@@ -78,13 +80,17 @@ function applyInner(ctx, config = {}) {
   const cwdForSession = id => ctx.get?.('sessions')?.get?.(id)?.header?.cwd
   const attachments = ctx.get?.('attachments')
   const normalModeTools = config.normalModeTools !== false
+  const stateDir = ctx.get?.('homePaths')?.stateDir || (process.env.DSH_HOME && join(process.env.DSH_HOME, 'state'))
+  const stateRoot = stateDir && isAbsolute(stateDir) ? join(stateDir, name) : undefined
+  const namespace = [agyPath, homeDir, config.appDataDir || 'agy-acp-probe', config.geminiDir || '.gemini']
+  const catalogStore = sessionStore(stateRoot, namespace)
   const turnRunner = createTurnRunner({
-    bridge, attachments, getLocale, cwdForSession, normalModeTools,
+    bridge, attachments, getLocale, cwdForSession, normalModeTools, stateRoot, namespace,
   })
 
   // DSH owns both Orch identities. Do not register a competing external
   // executor or a second planner waterfall for the same provider/model.
-  const unregister = registerNormalAdapter({ ctx, bridge, turnRunner, logger })
+  const unregister = registerNormalAdapter({ ctx, bridge, turnRunner, logger, catalogStore, contextWindow: config.contextWindow })
   ctx.on?.('session/disposed', session => {
     if (session?.id) return turnRunner.disposeSession(session.id)
   })

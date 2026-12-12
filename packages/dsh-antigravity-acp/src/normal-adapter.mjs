@@ -5,7 +5,7 @@ import { isDshConversationRequest, safeError } from './acp/protocol.mjs'
 export const PROVIDER_ID = 'antigravity-acp'
 // One route for ordinary chats and Orch. State follows the DSH session, not
 // the selected model. The adapter speaks only to the official ACP bridge.
-export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, getLocale, cwdForSession, logger, normalModeTools = true } = {}) {
+export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, getLocale, cwdForSession, logger, catalogStore, contextWindow = 131072, normalModeTools = true } = {}) {
   const log = logger ?? resolveLogger(ctx)
   const llm = ctx?.get?.('llm')
   if (!llm || typeof llm.registerAdapter !== 'function') {
@@ -34,14 +34,38 @@ export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, ge
     return lastCatalogError
   }
 
+  let nextProbe = 0
+  let snapshot
+  function remember(catalog) {
+    if (!catalog?.models?.length || snapshot?.fetchedAt === catalog.fetchedAt && snapshot) return
+    const entries = rows => (rows ?? []).map(({ id, name }) => ({ id, name }))
+    snapshot = { fetchedAt: catalog.fetchedAt ?? Date.now(), models: entries(catalog.models),
+      capabilities: { image: catalog.capabilities?.image === true },
+      thoughtLevels: entries(catalog.thoughtLevels), defaultEffort: catalog.defaultEffort }
+    try { catalogStore?.put('catalog', snapshot) } catch { /* discovery is still usable */ }
+  }
   async function probeCatalog(signal, source) {
+    signal?.throwIfAborted()
     try {
+      if (!snapshot) {
+        try { snapshot = catalogStore?.get('catalog') } catch { /* optional cache */ }
+      }
+      const live = bridge.getCachedCatalog?.()
+      if (live?.models?.length) {
+        remember(live)
+        return live
+      }
+      if (snapshot?.models?.length && Date.now() - snapshot.fetchedAt < 6 * 3600_000) return snapshot
+      if (Date.now() < nextProbe) return null
       const catalog = await bridge.probeCatalog(signal)
+      if (!catalog?.models?.length) throw safeError('ACP_EMPTY_CATALOG', 'No models were advertised by the official CLI.')
+      remember(catalog)
       lastCatalogError = null
       loggedCatalogMessage = null
       return catalog ?? null
     } catch (err) {
       if (signal?.aborted) throw err
+      nextProbe = Date.now() + 60_000
       recordCatalogFailure(err, source)
       return null
     }
@@ -117,6 +141,7 @@ export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, ge
           id: model,
           name: model,
           inputModalities: ['text'],
+          context: { contextWindow },
         }
       }
       const hit = catalog.models.find(m => m.id === model)
@@ -130,6 +155,7 @@ export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, ge
         provider: PROVIDER_ID,
         id: model,
         name: hit?.name || model,
+        context: { contextWindow },
         inputModalities: supportsImage ? ['text', 'image'] : ['text'],
         ...(efforts.length ? {
           reasoning: {
@@ -161,6 +187,7 @@ export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, ge
   llm.emitAdaptersUpdated?.()
   return async () => {
     disposeAdapter?.()
+    catalogStore?.close()
     if (ownedRunner) await runner.dispose().catch(() => {})
   }
 }

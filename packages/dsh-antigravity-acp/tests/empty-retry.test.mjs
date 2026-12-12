@@ -93,19 +93,14 @@ test('turnRunner caps empty end_turn auto-retry at 1 attempt so persistent empty
     }
 
     const runner = createTurnRunner({ bridge, batchWindowMs: 0 })
-    const chunks = []
-    for await (const chunk of runner.stream({
+    await assert.rejects(Array.fromAsync(runner.stream({
       role: 'planner',
       sessionId: 'dsh-empty-2',
       model: 'gemini-3.1-pro-high',
       tools: [{ name: 'orch_work', description: 'delegate', parameters: { type: 'object', properties: {} } }],
       messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
-    })) {
-      chunks.push(chunk)
-    }
-
+    })), { code: 'ACP_EMPTY_RESPONSE' })
     assert.equal(calls, 2, 'must attempt at most 1 retry (2 total calls)')
-    assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'stop' } })
     await runner.dispose()
   } finally {
     rmSync(dir, { recursive: true, force: true })
