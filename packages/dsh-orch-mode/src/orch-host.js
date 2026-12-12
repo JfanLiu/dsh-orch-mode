@@ -1,3 +1,4 @@
+import { setTags, trackRun } from './orch-board.js'
 import { mailbox } from './orch-mail.js'
 import { createMembers } from './orch-members.js'
 import { MAIN, roster, memberOf, slotKey, updateGrant } from './orch-team.js'
@@ -465,10 +466,11 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     wait(agent,mode,signal,callId) { return mail.wait(requireSession(agent.session),mode,signal,callId) },
     async manage(agent,args) {
       const session=requireSession(agent.session)
+      if (args.action==='tag') return {updated:setTags(storeFor(session),args.executors)}
       await directory.refresh()
       if (args.action==='create') team.add(session,agent,args.executors,args.group===true)
-      else if (args.action!=='list') throw fault('invalid-input','Expected list or create')
-      return { max:storeFor(session).team()?.max,executors:team.list(session,agent).map(({name,duty,selection,busy,intervened,unread})=>({name,duty,model:selection,busy,intervened,unread})),
+      else if (args.action!=='list') throw fault('invalid-input','Expected list, create or tag')
+      return { max:storeFor(session).team()?.max,executors:team.list(session,agent).map(({name,duty,selection,busy,intervened,unread,tags,status})=>({name,duty,model:selection,busy,intervened,unread,tags,status})),
         models:catalog().filter(m=>!m.external).map(m=>m.id).slice(0,80) }
     },
     recordPlannerAux: (session, e) => storeFor(session).recordUsage('planner', e),
@@ -493,6 +495,9 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       }
       try {
         const session = ctx.get?.('sessions')?.get(id), agent = ctx.get?.('agents')?.get(id)
+        if (endpoint === 'orch/board') {
+          return {ok:true,value:attached(session) ? {enabled:true,executors:team.list(session,agent,true)} : {enabled:false,executors:[]}}
+        }
         if (endpoint === 'orch/team') {
           requireSession(session)
           await directory.refresh()
@@ -535,7 +540,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
             bindExecutor(child) { liveChildren.set(controller,child); return ()=>liveChildren.delete(controller) },
           }
           db.markChat()
-          const task = execution.run(agent, () => runNativeExecutor(request)).then(result=>{
+          const task = trackRun(db,controller.signal,()=>execution.run(agent, () => runNativeExecutor(request))).then(result=>{
             if (result.status !== 'completed') throw new Error(result.text)
           }).catch(err=>{
             if (!controller.signal.aborted) {
@@ -735,7 +740,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         if (member.id !== MAIN) main.indexActivity(callId,member.id)
         const card = db.activity?.begin(callId, model, multi ? member.name : undefined)
         try {
-          const result = await execute(execSignal, execToolContext, card)
+          const result = await trackRun(db,execSignal,()=>execute(execSignal, execToolContext, card))
           card?.finish(result)
           return result
         } catch (error) {

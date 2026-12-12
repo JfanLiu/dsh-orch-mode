@@ -33,3 +33,21 @@ test('accept model names with spaces or hyphens in explicit request',()=>{
   team.add(s,{},entries)
   assert.deepEqual(team.list(s,{}).map(m=>m.selection),models.map(m=>m.id))
 })
+
+import {setTags,runState} from '../src/orch-board.js'
+test('member annotations are independent from runtime, atomic and clearable',()=>{
+  const {db,team,busy}=fixture(),s=session(exact)
+  team.add(s,{},entries)
+  busy.set('s',{})
+  const change=(name,tags)=>({name,tags}),first=entries[0].name
+  setTags(db,[change(first,[{text:'3/5',color:'amber'}])])
+  const before=team.list(s,{},true)[0]
+  assert.equal(before.status,'running');assert.equal(before.tags[0].text,'3/5')
+  assert.throws(()=>setTags(db,[change(first,[]),change(entries[1].name,[{text:'<script>'}])]))
+  assert.throws(()=>setTags(db,[change(first,[{text:'x'.repeat(25)}])]))
+  assert.throws(()=>setTags(db,[change('unknown',[])]))
+  assert.deepEqual(team.list(s,{},true)[0],before)
+  setTags(db,[change(first,[])])
+  assert.deepEqual(team.list(s,{},true)[0].tags,[])
+  assert.equal(runState({lastRun:()=>({status:'running'})},false).status,'interrupted')
+})

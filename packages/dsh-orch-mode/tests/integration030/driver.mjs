@@ -38,7 +38,8 @@ class Mock extends LlmAdapter {
       if (n===7) { assert.ok(last.includes('running'),last); return call('blue-job','orch_work',{executor:'Blue',instruction:'BLUE_CHECK'}) }
       if (n===8) { assert.ok(last.includes('running'),last); return call('wait-any','orch_wait',{mode:'any'}) }
       if (n===9) { assert.ok(last.includes('BLUE_DONE') && last.includes('Red'),last); return call('wait-all','orch_wait',{mode:'all'}) }
-      if (n===10) { assert.ok(last.includes('aborted') && !last.includes('BLUE_DONE'),last); return say('PARALLEL_OK') }
+      if (n===10) { assert.ok(last.includes('aborted') && !last.includes('BLUE_DONE'),last); return call('tag-board','orch_manage',{action:'tag',executors:[{name:'Red',tags:[{text:'Review',color:'amber'}]},{name:'Blue',tags:[{text:'3/5'}]}]}) }
+      if (n===11) { assert.ok(last.includes('Review') && last.includes('3/5'),last);return say('PARALLEL_OK') }
       if (n === 4) return call('create','orch_manage',{action:'create',executors:[{name:'Red'},{name:'Blue'}]})
       if (n === 5) {
         assert.ok(last.includes('Red') && last.includes('Blue'),last)
@@ -191,7 +192,14 @@ async function run(ctx, adapter) {
   agent.followup(createUserMessage({content:[say('请并行验证两个会话')],source:{kind:'user'}}))
   await agent.whenIdle()
   if (adapter.failures.length) throw adapter.failures[0]
-  assert.equal(adapter.kids.size,2);assert.equal(adapter.plannerCalls,11)
+  assert.equal(adapter.kids.size,2);assert.equal(adapter.plannerCalls,12)
+  const board=await adapter.host.rpc('orch/board',{sessionId:parent})
+  assert.ok(board.ok && board.value.enabled)
+  const [,red,blue]=board.value.executors
+  assert.equal(red.status,'aborted');assert.equal(blue.status,'completed')
+  assert.equal(red.tags[0].text,'Review');assert.equal(blue.tags[0].text,'3/5')
+  assert.ok(!JSON.stringify(board.value).includes('BLUE_DONE'))
+  console.log('ORCH_BOARD_OK')
   const redCard=await adapter.host.rpc('orch/activity',{sessionId:parent,callId:'red-job',summary:true})
   assert.equal(redCard.value.events.at(-1).executorName,'Red')
   assert.equal(redCard.value.events.at(-1).childId,adapter.red)

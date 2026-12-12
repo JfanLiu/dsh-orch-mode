@@ -1,4 +1,5 @@
 import { MAIN, roster, slotKey, memberOf, planAdd, validateRoster, authorize, invalid } from './orch-team.js'
+import { cleanTags, runState } from './orch-board.js'
 import { executorRoute } from './orch-executor.js'
 
 const modelKey = s => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[\s_-]/g,'')
@@ -8,13 +9,13 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
   const dbFor = (session, member) => member.id === MAIN ? storeFor(session) : open(key(session,member))
   const rows = session => roster(storeFor(session))
   const owner = (session,childId) => rows(session).find(m=>dbFor(session,m).childSessionId()===childId)
-  function list(session,agent) {
-    const models=catalog()
+  function list(session,agent,brief=false) {
+    const models=brief ? [] : catalog()
     return rows(session).map(m=>{
       const db=dbFor(session,m), picked=db.selection() || selection(db,models,session,agent)
       const {provider,model}=executorRoute(picked)
-      return {...m, model,selection:picked, childId:db.childSessionId(), busy:busy.has(key(session,m)),
-        options:db.options('executor',provider,model),usage:db.totals().executor,intervened:!!db.chatChanged?.(),unread:!!db.receipt?.() && !db.receipt().read}
+      const info={...m,tags:m.tags ?? [],model,selection:picked,childId:db.childSessionId(),...runState(db,busy.has(key(session,m)))}
+      return brief ? info : {...info,options:db.options('executor',provider,model),usage:db.totals().executor}
     })
   }
   function native(model, models) {
@@ -28,6 +29,7 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
     const db=storeFor(session),prev=db.team() ?? {}
     const grant=fromUI ? null : authorize(session,db,entries)
     const {members,added}=planAdd(db,entries,grant?.group ?? group)
+    if (!fromUI) added.forEach((m,i)=>{if(entries[i].tags!==undefined) m.tags=cleanTags(entries[i].tags)})
     const grantSeq=grant?.seq ?? prev.grantSeq
     const models=catalog(),fallback=selection(db,models,session,agent)
     const routes=entries.map(entry=>{

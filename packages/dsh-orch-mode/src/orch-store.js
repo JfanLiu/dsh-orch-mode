@@ -202,6 +202,8 @@ export function openOrchStore(root, sessionId) {
     saveTeam: value => save('executor-roster', value),
     activityOwner: call => read('activity-owner:' + call),
     indexActivity: (call, slot) => save('activity-owner:' + call,slot),
+    lastRun: () => read('executor-last-run'),
+    saveRun: value => save('executor-last-run',value),
     receipt: () => read('team-receipt'),
     saveReceipt: value => save('team-receipt', value),
     markChat: () => save('direct-turn',true),
@@ -328,6 +330,8 @@ export function openOrchStore(root, sessionId) {
           remove.run(genericKey(route))
           remove.run('executor-child-session')
           remove.run('executor-human-cursor')
+          remove.run('executor-last-run')
+          remove.run('direct-turn')
           if (read(legacyResetKey) === null) save(legacyResetKey, legacyReset.get().id)
           const resetRef = Number(append.run(Date.now(), null, 'reset', 'Execution memory reset by the user; earlier readable evidence remains available.').lastInsertRowid)
           save(resetKey(model), resetRef)
