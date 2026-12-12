@@ -1,13 +1,13 @@
 {
   "name": "dsh-antigravity-acp",
-  "version": "0.1.9",
-  "description": "Antigravity ACP executor/planner adapter plugin for DeepSeek Harness",
+  "version": "0.2.0-dev.0",
+  "description": "Official Antigravity ACP session adapter for DeepSeek Harness",
   "type": "module",
   "main": "./src/index.mjs",
   "license": "MIT",
   "engines": {
     "node": ">=24.9.0",
-    "dsh": "0.2.2-rc.5"
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "exports": {
     ".": "./src/index.mjs",
@@ -20,6 +20,8 @@
   "files": [
     "src/**/*.mjs",
     "!src/**/*.test.mjs",
+    "!src/orch-provider.mjs",
+    "!src/planner-host.mjs",
     "client.js",
     "cordis.patch.yml",
     "locale/*.json",
@@ -41,8 +43,8 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-home-paths": "0.2.2-rc.5",
-    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-home-paths": ">=0.3.0-rc.1 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.4.0-0",
     "@deepseek-ai/schemastery": "~3.19.0"
   },
   "peerDependenciesMeta": {
@@ -57,7 +59,7 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-home-paths": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-home-paths": ">=0.3.0-rc.1 <0.4.0-0",
     "@deepseek-ai/schemastery": "~3.19.0"
   },
   "scripts": {

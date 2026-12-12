@@ -3,14 +3,8 @@ import { logLine, resolveLogger } from './log.mjs'
 import { isDshConversationRequest, safeError } from './acp/protocol.mjs'
 
 export const PROVIDER_ID = 'antigravity-acp'
-export const DEFAULT_CONTEXT_WINDOW = 1_048_576
-
-/**
- * Register `antigravity-acp` with `ctx.llm`.
- * Serves Normal non-Orch user chat turns only. Orch Planner turns are routed by
- * `planner-host.mjs` when an external planner is selected. Background requests
- * are refused before reaching the ACP turn runner, even without a purpose tag.
- */
+// One route for ordinary chats and Orch. State follows the DSH session, not
+// the selected model. The adapter speaks only to the official ACP bridge.
 export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, getLocale, cwdForSession, logger, normalModeTools = true } = {}) {
   const log = logger ?? resolveLogger(ctx)
   const llm = ctx?.get?.('llm')
@@ -47,6 +41,7 @@ export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, ge
       loggedCatalogMessage = null
       return catalog ?? null
     } catch (err) {
+      if (signal?.aborted) throw err
       recordCatalogFailure(err, source)
       return null
     }
@@ -122,10 +117,10 @@ export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, ge
           id: model,
           name: model,
           inputModalities: ['text'],
-          context: { contextWindow: DEFAULT_CONTEXT_WINDOW },
         }
       }
       const hit = catalog.models.find(m => m.id === model)
+      if (!hit && model !== 'default') throw safeError('ACP_MODEL_UNAVAILABLE', 'The requested model is not in the official ACP catalog.')
       const supportsImage = catalog?.capabilities?.image !== false
       const efforts = (catalog?.thoughtLevels ?? []).map(level => ({
         id: level.id,
@@ -136,7 +131,6 @@ export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, ge
         id: model,
         name: hit?.name || model,
         inputModalities: supportsImage ? ['text', 'image'] : ['text'],
-        context: { contextWindow: DEFAULT_CONTEXT_WINDOW },
         ...(efforts.length ? {
           reasoning: {
             efforts,
