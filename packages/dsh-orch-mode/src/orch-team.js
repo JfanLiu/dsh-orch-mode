@@ -37,3 +37,30 @@ export function planAdd(db, entries, group) {
   const added = entries.map(({name,duty}, i)=>({ id:reuse && !i ? MAIN : randomUUID(), name, duty:duty ?? '' }))
   return { members:validateRoster([...members,...added]), added }
 }
+
+const counts = ['零','一','二','三','四','五','六','七','八','九','十','十一','十二']
+const number = value => value === '两' ? 2 : Number(value) || counts.indexOf(value)
+export function authorize(session, db, entries, group) {
+  if (!Array.isArray(entries) || !entries.length) throw invalid('Specify executors.')
+  let event
+  for (let i=session.seq-1; i>=0; i--) {
+    const e=session.eventAt(i)
+    if (e?.type==='user/message' && e.data.source?.kind==='user') { event=e; break }
+  }
+  const saved=db.team() ?? {}
+  const deny=()=>{throw invalid('No clear current user authorization. Ask the user to explicitly create N executors or use the executor menu.')}
+  if (!event || saved.grantSeq === event.seq) return deny()
+  const text=event.data.content.filter(b=>b.type==='text').map(b=>b.text).join(' ').normalize('NFKC').trim()
+  // Fail closed on negative/quoted/hypothetical instructions. Never infer a grant from assistant or tool text.
+  if (/[?？`]|不要|禁止|不许|别开|不创建|无需|不用|暂不|假如|例如|如果|是否|讨论|解释|示例|\b(?:not|don't|never|example|if|avoid)\b/i.test(text)) return deny()
+  const matches=[...text.matchAll(/(?:创建|新建|开设|开|增加|添加|加|安排|建立|设立|create|add|start)\s*(?:总共|共|一个由)?\s*([一二三四五六七八九十两]{1,2}|[0-9]{1,2})\s*(?:个|名|位)?\s*(?:[a-zA-Z0-9_.-]+\s*){0,2}?(?:执行者|执行模型|执行器|exec(?:utor)?s?\b|sol\b|astra\b)/gi)]
+  const named=entries.every(e=>typeof e?.name==='string' && e.name.length>=2 && text.toLowerCase().includes(norm(e.name)))
+  const bound=text.match(/(?:最多|上限|up to)\s*([一二三四五六七八九十两]{1,2}|[0-9]{1,2})\s*(?:个|名|位)?\s*(?:执行者|执行器|executors?)/i)
+  if (bound && /自行创建|自己安排|自主创建|自主扩展|as needed/i.test(text)) {
+    const max=number(bound[1])
+    if (roster(db).length+entries.length-(group && !saved.members && !db.childSessionId()?1:0)>max) return deny()
+  } else if (matches.length ? matches.length!==1 || number(matches[0][1])!==entries.length
+    : !(named && /(?:创建|新建|增加|添加|开设|安排|create|add).{0,16}(?:执行者|执行器|executors?)/i.test(text))) return deny()
+  if (group && /新增|再加|额外|增加|添加|\badd\b/i.test(text)) return deny()
+  return event.seq
+}

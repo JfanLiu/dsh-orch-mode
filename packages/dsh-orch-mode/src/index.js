@@ -12,7 +12,7 @@ diag(`orch-mode module loaded pid=${process.pid}`)
 
 export const name = 'dsh-orch-mode'
 export const inject = ['llm', 'sessions', 'agents', 'agentPresets']
-const endpoints = ['orch/chat', 'orch/activity', 'orch/state', 'orch/select', 'orch/configure', 'orch/pools', 'orch/policy']
+const endpoints = ['orch/team', 'orch/chat', 'orch/activity', 'orch/state', 'orch/select', 'orch/configure', 'orch/pools', 'orch/policy']
 
 /** Register authenticated /api RPC endpoints for Pure Orch mode. */
 export function registerOrchTransport(connection, handler) {

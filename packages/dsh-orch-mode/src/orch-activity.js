@@ -69,13 +69,13 @@ export function openActivityLog(db, scrub) {
       const events = page.all(callId, after, PAGE + 1)
       return { events: events.slice(0, PAGE).map(decode), more: events.length > PAGE, active: running.has(callId), known: !!latest || !!events.length }
     },
-    begin(callId, model) {
+    begin(callId, model, executorName) {
       const text = (s, n = 512) => typeof s === 'string' ? scrub(s).slice(0, n) : undefined
       const actions = new Map(), requests = new Set()
       const start = Date.now()
       let childId, tokens = 0, cached = 0, denominator = 0, contextTokens, contextWindow, route = model
       let cacheSamples = 0, usageCalls = 0, actualInput
-      const emit = event => append(callId, event)
+      const emit = event => append(callId, executorName && ['start','finish'].includes(event.kind) ? { ...event, executorName } : event)
       emit({ kind: 'start', model: text(model) })
       running.add(callId)
       return {

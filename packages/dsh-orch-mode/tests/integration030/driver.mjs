@@ -32,6 +32,11 @@ class Mock extends LlmAdapter {
       assert.ok(tools.includes('orch_work') && tools.includes('context'), 'missing planner tools')
       assert.equal(tools.includes('bash') || tools.includes('pwsh'), n >= 2, 'unexpected shell exposure for planner policy')
       assert.ok(!asText(req).includes(secret), 'the planner received raw shell evidence')
+      if (n === 4) return call('create','orch_manage',{action:'create',executors:[{name:'Red'},{name:'Blue'}]})
+      if (n === 5) {
+        assert.ok(last.includes('Red') && last.includes('Blue'),last)
+        return say('TEAM_OK')
+      }
       if (n % 2 === 0 && n < 4) return call(`work-${n}`, 'orch_work', { instruction: `Perform check ${n / 2 + 1}` })
       assert.ok(n === 1 || n === 3, `unexpected planner step: ${n}`)
       assert.ok(last.includes(`HANDOFF_${(n + 1) / 2}`), `missing handoff: ${last}`)
@@ -150,6 +155,17 @@ async function run(ctx, adapter) {
   console.log('ORCH_NATIVE_SWITCH_OK')
   assert.equal(events.at(-1).status, 'completed')
   console.log('ACTIVITY_OK', shell[1].tool, '1640 tokens')
+  agent.followup(createUserMessage({content:[say('再加两个执行者，名字 Red 和 Blue')],source:{kind:'user'}}))
+  await agent.whenIdle()
+  if (adapter.failures.length) throw adapter.failures[0]
+  const rpc = (action,params={})=>adapter.host.rpc('orch/team',{sessionId:parent,action,...params})
+  const changed=await rpc('select',{executor:'Blue',model:'llm:orch-smoke/executor-b'})
+  assert.ok(changed.ok,JSON.stringify(changed.error))
+  assert.deepEqual(changed.value.executors.map(e=>e.model),[model,model,'executor-b'])
+  assert.equal(changed.value.executors[0].childId,adapter.child)
+  assert.equal((await rpc('rename',{executor:'Blue',name:'Red'})).ok,false)
+  assert.equal((await rpc('remove',{executor:'main'})).ok,false)
+  console.log('ORCH_ROSTER_OK')
   await ctx.sessions.flush(agent.session)
   console.log('ORCH_NATIVE_TWO_TURNS_OK')
 }

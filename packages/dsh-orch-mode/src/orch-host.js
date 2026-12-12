@@ -1,3 +1,5 @@
+import { createMembers } from './orch-members.js'
+import { MAIN, roster, memberOf, slotKey } from './orch-team.js'
 import { buildCandidateQueue, classifyFailure, createPoolDefaults, healthRecord, normalizePool, validRole } from './orch-failover.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
@@ -72,8 +74,11 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
   const requireSession = s => { if (!attached(s)) throw fault('unavailable', 'This session is not using Orchestrator'); return s }
   const storeFor = session => {
     requireSession(session)
-    let db = stores.get(session.id)
-    if (!db) { db = openStore(root, session.id); stores.set(session.id, db) }
+    return open(session.id)
+  }
+  function open(id) {
+    let db = stores.get(id)
+    if (!db) { db = openStore(root,id); stores.set(id,db) }
     return db
   }
 
@@ -221,7 +226,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (planner.provider && planner.model) resolveCapabilities(planner)
     if (executor.provider && executor.model && !list.some(m => m.id === picked && m.external)) resolveCapabilities(executor)
     return {
-      enabled: true, childId: db.childSessionId(),
+      enabled: true, childId: db.childSessionId?.(), executors: team.list(session,agent),
       pools: { planner: effectivePool(db, 'planner'), executor: effectivePool(db, 'executor') },
       globalPools: defaults.read(),
       routeHealth: { planner: db.routeHealth('planner'), executor: db.routeHealth('executor') },
@@ -264,13 +269,13 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (!owned.size) workers.delete(sessionId)
   }
 
-  const selectExecutor = (session, agent, model, confirmReset = false, expectedRevision) => {
-    const db = storeFor(session), list = catalog()
+  const selectExecutor = (session, agent, model, confirmReset = false, expectedRevision, member = {id:MAIN}) => {
+    const db = team.dbFor(session,member), list = catalog()
     const target = list.find(m => m.id === model)
     if (!target || (target.external && !(target.roles ?? ['executor']).includes('executor'))) {
       throw fault('invalid-input', 'The selected execution model is not in the current directory')
     }
-    const controller = sessionsBusy.get(session.id)
+    const controller = sessionsBusy.get(team.key(session,member))
     if (controller && confirmReset) throw fault('orch-busy', 'Wait for the current execution to finish')
     const current = selection(db, list, session, agent), to = executorRoute(model)
     const reset = confirmReset === true && model === current && db.hasExecution(to)
@@ -288,6 +293,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (reset) { db.bumpRouteEpoch(to); stopWorkers(session.id, to) }
   }
 
+  const team = createMembers({storeFor,open,catalog,selection,busy:sessionsBusy,select:selectExecutor})
   async function selectPlanner(session, agent, payload, signal) {
     const list = catalog(), entries = roleEntries('planner', list)
     const ext = roleService()
@@ -443,7 +449,15 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     plannerCatalog: async () => { await directory.refresh(); return catalog() },
     invalidateCatalog() { directory.invalidate(); capabilities.clear() },
     allowedOperator: agent => execution.getStore() === agent,
-    memory: (session, options) => searchBoth(requireSession(session), storeFor(session), options),
+    memory: (session, options, target) => searchBoth(requireSession(session), team.dbFor(session,memberOf(storeFor(session),target)), options),
+    async manage(agent,args) {
+      const session=requireSession(agent.session)
+      await directory.refresh()
+      if (args.action==='create') team.add(session,agent,args.executors,args.group===true)
+      else if (args.action!=='list') throw fault('invalid-input','Expected list or create')
+      return { executors:team.list(session,agent).map(({name,duty,selection,busy,intervened})=>({name,duty,model:selection,busy,intervened})),
+        models:catalog().filter(m=>!m.external).map(m=>m.id).slice(0,80) }
+    },
     recordPlannerAux: (session, e) => storeFor(session).recordUsage('planner', e),
     whenDetachedIdle(id) { return detachedTasks.get(id) ?? Promise.resolve() },
     chatDelta(id, delta) {
@@ -464,31 +478,39 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       }
       try {
         const session = ctx.get?.('sessions')?.get(id), agent = ctx.get?.('agents')?.get(id)
+        if (endpoint === 'orch/team') {
+          requireSession(session)
+          await directory.refresh()
+          team.edit(session,agent,payload)
+          return {ok:true,value:state(session,agent)}
+        }
         if (endpoint === 'orch/chat') {
           requireSession(session)
-          const db = storeFor(session)
+          const main = storeFor(session)
           const { childId, action, before, text } = payload
           if (!childId || typeof childId !== 'string' || childId.length > 512) throw fault('invalid-input', 'Invalid executor session')
-          const current = childId === db.childSessionId()
+          const member = team.owner(session,childId)
+          const current = !!member, db = member ? team.dbFor(session,member) : main
+          const key = member ? team.key(session,member) : id
           if (action === 'history') {
-            if (!current && !db.activity.ownsChild(childId)) throw fault('invalid-input', 'Unknown executor session')
+            if (!current && ![...roster(main).map(m=>m.id),...(main.team()?.archived??[])].some(slot=>open(slotKey(id,slot)).activity.ownsChild(childId))) throw fault('invalid-input', 'Unknown executor session')
             const { chatHistory } = await import('./orch-chat-history.js')
             const page = await chatHistory(ctx, id, childId, before)
-            return { ok:true, value:{ ...page, busy:current && sessionsBusy.has(id), live:liveText.get(childId),
+            return { ok:true, value:{ ...page, busy:current && sessionsBusy.has(key), live:liveText.get(childId),
               error:chatErrors.get(childId), archived:!current, model:current ? executorRoute(db.selection()).model : undefined } }
           }
           if (!current || !agent) throw fault('unavailable', 'This executor is no longer attached.')
           if (action === 'stop') {
-            sessionsBusy.get(id)?.abort(new Error('Stopped by user'))
-            return { ok:true, value:{busy:sessionsBusy.has(id)} }
+            sessionsBusy.get(key)?.abort(new Error('Stopped by user'))
+            return { ok:true, value:{busy:sessionsBusy.has(key)} }
           }
           if (action !== 'send' || typeof text !== 'string' || !text.trim() || text.length > 64000) throw fault('invalid-input', 'Expected 1–64000 characters')
-          if (sessionsBusy.has(id)) throw fault('orch-busy', 'Executor busy. Wait or stop it first.')
+          if (sessionsBusy.has(key)) throw fault('orch-busy', 'Executor busy. Wait or stop it first.')
           const route = executorRoute(db.selection())
           if (!route.provider || !route.model || catalog().some(e=>e.id===db.selection() && e.external)) throw fault('unavailable', 'Select a native executor model.')
           const controller = new AbortController()
           const toolContext = { agent, toolStep:ToolStep.capture(agent.ctx.tools, agent), signal:controller.signal }
-          sessionsBusy.set(id, controller)
+          sessionsBusy.set(key, controller)
           chatErrors.delete(childId)
           const request = {
             ...route, ...db.options('executor', route.provider, route.model), agent, ctx:agent.ctx, signal:controller.signal,
@@ -496,6 +518,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
             store:{ getChild:()=>childId, record:e=>{ if (e.type === 'usage') db.record(e) } },
             bindExecutor(child) { liveChildren.set(controller,child); return ()=>liveChildren.delete(controller) },
           }
+          db.markChat()
           const task = execution.run(agent, () => runNativeExecutor(request)).then(result=>{
             if (result.status !== 'completed') throw new Error(result.text)
           }).catch(err=>{
@@ -506,14 +529,15 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
             }
           }).finally(()=>{
             liveText.delete(childId)
-            sessionsBusy.delete(id)
-            detachedTasks.delete(id)
+            sessionsBusy.delete(key)
+            detachedTasks.delete(key)
           })
-          detachedTasks.set(id,task)
+          detachedTasks.set(key,task)
           return {ok:true,value:{busy:true}}
         }
         if (endpoint === 'orch/activity') {
-          return { ok: true, value: await storeFor(session).activity.read(payload, signal) }
+          const slot = typeof payload.callId==='string' && storeFor(session).activityOwner?.(payload.callId)
+          return { ok: true, value: await (slot ? open(slotKey(id,slot)) : storeFor(session)).activity.read(payload, signal) }
         }
         if (!['orch/state', 'orch/select', 'orch/configure', 'orch/pools', 'orch/policy'].includes(endpoint)) throw fault('invalid-input', 'Unknown Orchestrator action')
         if (endpoint === 'orch/state' && !attached(session)) return { ok: true, value: { enabled: false } }
@@ -608,8 +632,10 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       }
     },
     async run({ args, toolContext, runExecutor, context }) {
-      const { agent, signal } = toolContext, session = requireSession(agent.session), db = storeFor(session)
-      if (sessionsBusy.has(session.id)) throw fault('orch-busy', 'An execution already owns this session')
+      const { agent, signal } = toolContext, session = requireSession(agent.session), main = storeFor(session)
+      const member = memberOf(main,args.executor), db = team.dbFor(session,member), key = team.key(session,member)
+      const multi = roster(main).length > 1
+      if (sessionsBusy.has(key)) throw fault('orch-busy', 'An execution already owns this session')
       if (args.mode === 'undo') {
         const cpKey = typeof args.checkpoint === 'string' && args.checkpoint.trim() ? args.checkpoint.trim() : 'latest'
         const cp = db.getCheckpoint?.(cpKey) ?? null
@@ -623,7 +649,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           }
         }
         const undoCtrl = new AbortController()
-        sessionsBusy.set(session.id, undoCtrl)
+        sessionsBusy.set(key, undoCtrl)
         try {
           const outcome = await undoWorkspaceCheckpoint({
             stateRoot: root,
@@ -638,15 +664,15 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           }
           return { role: 'executor', ...outcome, ...(ref ? { evidence: ref } : {}) }
         } finally {
-          sessionsBusy.delete(session.id)
+          sessionsBusy.delete(key)
         }
       }
       if (!catalog().some(m => m.id === db.selection() && m.external)) await directory.refresh()
       throwIfAborted(signal)
-      if (sessionsBusy.has(session.id)) throw fault('orch-busy', 'An execution already owns this session')
+      if (sessionsBusy.has(key)) throw fault('orch-busy', 'An execution already owns this session')
       const list = catalog(), picked = selection(db, list, session, agent), route = executorRoute(picked), { provider, model } = route
       const chosen = list.find(m => m.id === picked)
-      const hasPool = effectivePool(db, 'executor').entries.length > 0
+      const hasPool = !multi && effectivePool(db, 'executor').entries.length > 0
       if (!chosen && !hasPool) throw fault('unavailable', 'The selected execution model is unavailable; choose a route from the Orchestrator menu')
       const mode = args.mode, requestedAccess = (args.access == null || args.access === '') ? 'workspace' : args.access
       if (!['workspace', 'read-only'].includes(requestedAccess)) throw fault('invalid-input', 'Invalid execution access')
@@ -687,7 +713,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       const callId = String(toolContext.callId ?? '')
       // One card spans all attempts, including automatic route changes and snapshot collection.
       const perform = async (execSignal, execToolContext) => {
-        const card = db.activity?.begin(callId, model)
+        if (member.id !== MAIN) main.indexActivity(callId,member.id)
+        const card = db.activity?.begin(callId, model, multi ? member.name : undefined)
         try {
           const result = await execute(execSignal, execToolContext, card)
           card?.finish(result)
@@ -699,7 +726,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       }
       const execute = async (execSignal, execToolContext, card) => {
         db.bumpPlannerStat('delegations', 1)
-        const workdir = access === 'workspace' ? context?.get?.('workingDirectory')?.get?.(session) : null
+        const workdir = !multi && access === 'workspace' ? context?.get?.('workingDirectory')?.get?.(session) : null
         const beforeSnap = workdir ? await captureWorkspaceSnapshot({ stateRoot: root, workdir }) : null
         const collectSnapshotMeta = async () => {
           if (!beforeSnap) return {}
@@ -727,7 +754,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         }
         const briefRef = db.record({ type: 'brief', text: `${mode} (${access}) — ${instruction}` })
         let latestRef = briefRef
-        const pool = effectivePool(db, 'executor').entries
+        const pool = multi ? [] : effectivePool(db, 'executor').entries
         const queue = pool.length ? buildCandidateQueue({ activeId: picked, pool, healthMap: db.routeHealth('executor') })
           : { candidates: picked ? [{ id: picked }] : [], skipped: [] }
         const attempts = queue.skipped.map(item => ({ id: item.id, skipped: true, reason: item.reason }))
@@ -775,6 +802,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         }
         let actual = route
         const request = {
+          member:multi ? member : undefined,
           onChild(childId) {
             card?.record({ type: 'child', childId })
             chatErrors.delete(childId)
@@ -799,7 +827,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           onLimit: args.on_limit === 'stop' ? 'stop' : 'report',
           ...(opts.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
           ...(opts.speedMode ? { speedMode: opts.speedMode } : {}),
-          allowedTools, signal: execSignal, toolContext: execToolContext, store: notebook, context: last => humanDelta(session, last),
+          allowedTools, signal: execSignal, toolContext: execToolContext, store: notebook, context: last => humanDelta(session, multi && last < 0 ? humanDelta(session).throughSeq - 1 : last),
           ...(chosen.external && typeof db.executionRecovery === 'function' && /^x:\d+$/.test(briefRef) ? {
             recoveryHistory: () => db.executionRecovery(pickedCandidate, Number(briefRef.slice(2)) - 1),
           } : {}),
@@ -859,14 +887,14 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         return exhausted
       }
       const controller = new AbortController(), bound = AbortSignal.any([signal, controller.signal].filter(Boolean))
-      sessionsBusy.set(session.id, controller)
+      sessionsBusy.set(key, controller)
 
       if (args.async !== true) {
         try {
           return await perform(bound, toolContext)
         } finally {
-          sessionsBusy.delete(session.id)
-          if (controller.signal.aborted) close(session.id)
+          sessionsBusy.delete(key)
+          if (controller.signal.aborted && !ctx.get?.('sessions')?.get(session.id)) close(key)
         }
       }
 
@@ -876,7 +904,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       try {
         lease = await prepareAsyncToolContext({ agent, toolContext, allowedTools, access, mode, signal: controller.signal })
       } catch (error) {
-        sessionsBusy.delete(session.id)
+        sessionsBusy.delete(key)
         throw error
       }
 
@@ -899,7 +927,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       const task = (async () => {
         const settle = () => {
           lease.dispose()
-          sessionsBusy.delete(session.id)
+          sessionsBusy.delete(key)
         }
         let outcome
         try {
@@ -916,10 +944,10 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           settle()
         }
         await notify(outcome).catch(() => {})
-        detachedTasks.delete(session.id)
-        if (controller.signal.aborted) close(session.id)
+        detachedTasks.delete(key)
+        if (controller.signal.aborted) close(key)
       })()
-      detachedTasks.set(session.id, task)
+      detachedTasks.set(key, task)
       void task.catch(() => {})
 
       return {
@@ -934,9 +962,13 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     },
     disposeSession(session) {
       this.context?.disposeSession(session.id)
-      const busy = sessionsBusy.get(session.id)
-      if (busy) busy.abort(new Error('Orchestrator session detached'))
-      else close(session.id)
+      const db=stores.get(session.id)
+      const keys = db ? [...roster(db).map(m=>m.id),...(db.team?.()?.archived??[])].map(slot=>slotKey(session.id,slot)) : [session.id]
+      for (const key of keys) {
+        const busy = sessionsBusy.get(key)
+        if (busy) busy.abort(new Error('Orchestrator session detached'))
+        if (!busy || detachedTasks.has(key)) close(key)
+      }
       plannerRunning.delete(session)
     },
     dispose() {

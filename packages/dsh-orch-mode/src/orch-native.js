@@ -122,7 +122,7 @@ export async function runNativeExecutor(request) {
     child.model.select(selection)
     unbind = request.bindExecutor?.(child)
     const delta = request.direct ? {} : request.context(store.getHuman?.() ?? -1)
-    const message = [delta.text && `New user wording:\n${delta.text}`, `Planner:\n${request.instruction}`].filter(Boolean).join('\n\n')
+    const message = [request.member && `Your assigned executor: ${request.member.name}. Duty: ${request.member.duty || 'follow the brief'}. Work only on your assignment.`, delta.text && `New user wording:\n${delta.text}`, `Planner:\n${request.instruction}`].filter(Boolean).join('\n\n')
     await runWithSpeedMode(selection, request.speedMode, async () => {
       child.followup(createUserMessage({source:{kind:request.direct ? 'user' : 'orch-planner'},content:[{type:'text',text:request.direct ? request.instruction : message}]}))
       await child.whenIdle()
