@@ -14,6 +14,7 @@ export function openActivityLog(db, scrub) {
   // No user-supplied x:N lookup: only an action in this card can address its output.
   const details = db.prepare(`SELECT substr(e.text,?,32768) AS text, length(e.text) AS size FROM orch_activity a
     JOIN evidence e ON e.id=a.evidence WHERE a.run=? AND a.seq=? AND e.kind='evidence' AND e.run=a.run`)
+  const recordedChild = db.prepare(`SELECT 1 FROM orch_activity WHERE json_extract(event,'$.kind')='child' AND json_extract(event,'$.childId')=? LIMIT 1`)
   const waiters = new Map()
   const running = new Set()
   const decode = row => ({ seq: row.seq, ...JSON.parse(row.event) })
@@ -42,6 +43,7 @@ export function openActivityLog(db, scrub) {
     })
   }
   return {
+    ownsChild(id) { return !!recordedChild.get(id) },
     close() {
       for (const group of waiters.values()) for (const done of group) done(false)
     },
@@ -71,7 +73,7 @@ export function openActivityLog(db, scrub) {
       const text = (s, n = 512) => typeof s === 'string' ? scrub(s).slice(0, n) : undefined
       const actions = new Map(), requests = new Set()
       const start = Date.now()
-      let tokens = 0, cached = 0, denominator = 0, contextTokens, contextWindow, route = model
+      let childId, tokens = 0, cached = 0, denominator = 0, contextTokens, contextWindow, route = model
       let cacheSamples = 0, usageCalls = 0, actualInput
       const emit = event => append(callId, event)
       emit({ kind: 'start', model: text(model) })
@@ -92,6 +94,9 @@ export function openActivityLog(db, scrub) {
           } else if (e.type === 'compacted') {
             emit({ kind: 'compacted', messages: valid(e.replacedMessages) ? e.replacedMessages : 0,
               before: valid(e.beforeTokens) ? e.beforeTokens : undefined, after: valid(e.afterTokens) ? e.afterTokens : undefined })
+          } else if (e.type === 'child' && typeof e.childId === 'string') {
+            childId = e.childId
+            emit({ kind: 'child', childId })
           } else if (e.type === 'route') {
             route = e.model
             contextWindow = contextTokens = actualInput = undefined
@@ -119,7 +124,7 @@ export function openActivityLog(db, scrub) {
         process: () => [...actions.values()].slice(-10),
         finish(result) {
           if (!running.delete(callId)) return
-          emit({ kind: 'finish', status: text(result.status, 32) || 'error', model: text(result.model ?? route),
+          emit({ kind: 'finish', childId, status: text(result.status, 32) || 'error', model: text(result.model ?? route),
             calls: Math.max(actions.size, valid(result.toolCalls) ? result.toolCalls : 0), start, text: text(result.text, 24000) })
         },
       }

@@ -405,6 +405,7 @@ export function withOrchContext(ctx, host, plannerPool) {
         : dispatch(request, target => target === request ? next() : llm.stream(target))
       for await (const chunk of stream) {
         if (chunk.type === 'usage') mem.usage(chunk.usage)
+        if (executor && chunk.type === 'text-delta') host.chatDelta?.(request.sessionId, chunk.text)
         yield chunk
       }
     })()

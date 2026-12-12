@@ -51,7 +51,20 @@ class Mock extends LlmAdapter {
       assert.ok(!previous?.isError && last.includes(secret), `shell did not echo marker: ${last}`)
       return say('HANDOFF_1')
     }
-    assert.equal(n, 2)
+    if (n === 2) {
+      const msg = req.messages.filter(m=>m.role==='user').at(-1)
+      assert.ok(JSON.stringify(msg).includes('DIRECT_SECRET'))
+      assert.ok(!JSON.stringify(msg).includes('Planner:'))
+      const shell = tools.includes('bash') ? 'bash' : 'pwsh'
+      assert.ok(tools.includes(shell) && !tools.includes('orch_work'))
+      return call('shell-direct',shell,{command:'echo DIRECT_PROOF',description:'direct user test'})
+    }
+    if (n === 3) {
+      assert.ok(!previous?.isError && last.includes('DIRECT_PROOF'),last)
+      return say('DIRECT_REPLY')
+    }
+    assert.equal(n, 4)
+    assert.ok(asText(req).includes('DIRECT_REPLY'))
     assert.ok(asText(req).includes('HANDOFF_1') && req.messages.some(m => m.role === 'tool' && JSON.stringify(m.content).includes(secret)), 'executor did not retain prior work')
     assert.ok(asText(req).includes('Perform check 2'))
     return say('HANDOFF_2')
@@ -97,6 +110,21 @@ async function run(ctx, adapter) {
       const p = await adapter.select('planner', model)
       assert.equal(p.executorRoute.model, 'executor-b')
       await adapter.select('executor', model)
+      const direct = {sessionId:parent,childId:adapter.child,action:'send',text:'DIRECT_SECRET'}
+      const rpc = args=>adapter.host.rpc('orch/chat',args)
+      assert.equal((await rpc({...direct,childId:'wrong'})).ok,false)
+      const sent=await rpc(direct)
+      assert.ok(sent.ok,JSON.stringify(sent))
+      assert.equal((await rpc(direct)).error.code,'orch-busy')
+      await adapter.host.whenDetachedIdle(parent)
+      if(adapter.failures.length) throw adapter.failures[0]
+      assert.equal(adapter.executorCalls,4)
+      const page = await rpc({...direct,action:'history'})
+      assert.ok(page.ok,JSON.stringify(page.error))
+      assert.ok(page.value.messages.some(m=>m.role==='planner' && m.text.includes('Perform check 1')),JSON.stringify(page.value))
+      assert.ok(page.value.messages.some(m=>m.role==='user' && m.text==='DIRECT_SECRET'))
+      assert.ok(page.value.messages.some(m=>m.role==='assistant' && m.text==='DIRECT_REPLY'))
+      console.log('ORCH_DIRECT_OK')
       const changed = await ctx.get('dshOrchMode').rpc('orch/policy', { sessionId: parent, scope: 'session', mode: 'full' })
       assert.ok(changed.ok, JSON.stringify(changed.error))
     }
@@ -104,7 +132,7 @@ async function run(ctx, adapter) {
     await agent.whenIdle()
     if (adapter.failures.length) throw adapter.failures[0]
     assert.equal(adapter.plannerCalls, turn * 2)
-    assert.equal(adapter.executorCalls, turn + 1)
+    assert.equal(adapter.executorCalls, turn === 1 ? 2 : 5)
     assert.equal(ctx.agentPresets.presetForSession(agent.session), 'orchestrator')
     assert.ok(!JSON.stringify(agent.session.deriveMessages()).includes(secret))
   }
@@ -116,6 +144,8 @@ async function run(ctx, adapter) {
   assert.equal(shell[1].output.trim(), secret)
   assert.ok(events.some(e => e.kind === 'meter' && e.tokens === 1640 && e.contextTokens === 800 && e.contextWindow === 65536))
   assert.deepEqual(events.filter(e => e.kind === 'route').map(e => e.model), [model, 'executor-b'])
+  assert.equal(events.at(-1).childId,adapter.child)
+  assert.ok(!JSON.stringify(agent.session.deriveMessages()).includes('DIRECT_SECRET'))
   assert.equal(events.at(-1).model, 'executor-b')
   console.log('ORCH_NATIVE_SWITCH_OK')
   assert.equal(events.at(-1).status, 'completed')

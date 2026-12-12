@@ -1,5 +1,7 @@
 import { buildCandidateQueue, classifyFailure, createPoolDefaults, healthRecord, normalizePool, validRole } from './orch-failover.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import { runNativeExecutor } from './orch-native.js'
 import { randomUUID } from 'node:crypto'
 import { appendExternalExecutors, externalOperatorAdmitted, runExternalExecutor } from './orch-external.js'
 import { deliverOrchCompletion } from './orch-async-delivery.js'
@@ -24,6 +26,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
   const defaults = createPoolDefaults(root)
   const policyDefaults = createPolicyDefaults(root)
   const stores = new Map(), sessionsBusy = new Map(), plannerRunning = new WeakSet(), detachedTasks = new Map()
+  const liveText = new Map(), chatErrors = new Map()
   const meter = createPlannerMeter(), execution = new AsyncLocalStorage()
   // Bound only for the lifetime of a native child. A selection belongs to a
   // delegation, not a route: a late pool success must not undo a manual pick.
@@ -218,7 +221,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (planner.provider && planner.model) resolveCapabilities(planner)
     if (executor.provider && executor.model && !list.some(m => m.id === picked && m.external)) resolveCapabilities(executor)
     return {
-      enabled: true,
+      enabled: true, childId: db.childSessionId(),
       pools: { planner: effectivePool(db, 'planner'), executor: effectivePool(db, 'executor') },
       globalPools: defaults.read(),
       routeHealth: { planner: db.routeHealth('planner'), executor: db.routeHealth('executor') },
@@ -442,7 +445,12 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     allowedOperator: agent => execution.getStore() === agent,
     memory: (session, options) => searchBoth(requireSession(session), storeFor(session), options),
     recordPlannerAux: (session, e) => storeFor(session).recordUsage('planner', e),
+    whenDetachedIdle(id) { return detachedTasks.get(id) ?? Promise.resolve() },
+    chatDelta(id, delta) {
+      if (delta) liveText.set(id, ((liveText.get(id) ?? '') + delta).slice(-64000))
+    },
     observe(session, event) {
+      if (event.type === 'assistant/message') liveText.delete(session.id)
       if (!attached(session)) return
       if (event.type === 'step/start') plannerRunning.add(session)
       if (event.type === 'turn/end') pendingPlanner.delete(session)
@@ -456,6 +464,54 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       }
       try {
         const session = ctx.get?.('sessions')?.get(id), agent = ctx.get?.('agents')?.get(id)
+        if (endpoint === 'orch/chat') {
+          requireSession(session)
+          const db = storeFor(session)
+          const { childId, action, before, text } = payload
+          if (!childId || typeof childId !== 'string' || childId.length > 512) throw fault('invalid-input', 'Invalid executor session')
+          const current = childId === db.childSessionId()
+          if (action === 'history') {
+            if (!current && !db.activity.ownsChild(childId)) throw fault('invalid-input', 'Unknown executor session')
+            const { chatHistory } = await import('./orch-chat-history.js')
+            const page = await chatHistory(ctx, id, childId, before)
+            return { ok:true, value:{ ...page, busy:current && sessionsBusy.has(id), live:liveText.get(childId),
+              error:chatErrors.get(childId), archived:!current, model:current ? executorRoute(db.selection()).model : undefined } }
+          }
+          if (!current || !agent) throw fault('unavailable', 'This executor is no longer attached.')
+          if (action === 'stop') {
+            sessionsBusy.get(id)?.abort(new Error('Stopped by user'))
+            return { ok:true, value:{busy:sessionsBusy.has(id)} }
+          }
+          if (action !== 'send' || typeof text !== 'string' || !text.trim() || text.length > 64000) throw fault('invalid-input', 'Expected 1–64000 characters')
+          if (sessionsBusy.has(id)) throw fault('orch-busy', 'Executor busy. Wait or stop it first.')
+          const route = executorRoute(db.selection())
+          if (!route.provider || !route.model || catalog().some(e=>e.id===db.selection() && e.external)) throw fault('unavailable', 'Select a native executor model.')
+          const controller = new AbortController()
+          const toolContext = { agent, toolStep:ToolStep.capture(agent.ctx.tools, agent), signal:controller.signal }
+          sessionsBusy.set(id, controller)
+          chatErrors.delete(childId)
+          const request = {
+            ...route, ...db.options('executor', route.provider, route.model), agent, ctx:agent.ctx, signal:controller.signal,
+            direct:true, access:'workspace', instruction:text, toolContext,
+            store:{ getChild:()=>childId, record:e=>{ if (e.type === 'usage') db.record(e) } },
+            bindExecutor(child) { liveChildren.set(controller,child); return ()=>liveChildren.delete(controller) },
+          }
+          const task = execution.run(agent, () => runNativeExecutor(request)).then(result=>{
+            if (result.status !== 'completed') throw new Error(result.text)
+          }).catch(err=>{
+            if (!controller.signal.aborted) {
+              if (process.env.ORCH_SMOKE) console.error(err)
+              if (chatErrors.size >= 64) chatErrors.delete(chatErrors.keys().next().value)
+              chatErrors.set(childId, String(err.message || err).slice(0,500))
+            }
+          }).finally(()=>{
+            liveText.delete(childId)
+            sessionsBusy.delete(id)
+            detachedTasks.delete(id)
+          })
+          detachedTasks.set(id,task)
+          return {ok:true,value:{busy:true}}
+        }
         if (endpoint === 'orch/activity') {
           return { ok: true, value: await storeFor(session).activity.read(payload, signal) }
         }
@@ -719,9 +775,14 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         }
         let actual = route
         const request = {
+          onChild(childId) {
+            card?.record({ type: 'child', childId })
+            chatErrors.delete(childId)
+          },
           bindExecutor(child) {
             liveChildren.set(controller, child)
             return () => {
+              liveText.delete(child.id)
               liveChildren.delete(controller)
               const pick = manualPicks.get(controller)
               if (pick?.boundary) pick.boundary = 'delegation'

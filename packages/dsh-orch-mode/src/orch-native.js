@@ -10,7 +10,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { runWithSpeedMode } from './orch-speed.js'
 
 const text = message => (message?.content ?? []).filter(x => x.type === 'text').map(x => x.text).join('\n')
-const rolePrompt = `You are the persistent executor. The planner owns decisions and speaks to the user. Use the shell to investigate, implement and verify within the brief and permissions. Use context to shorten obsolete tool output when useful; earlier edits may invalidate cache. Return a concise result, evidence and any question that needs a decision. No transcript dumps. A reply yields to the planner; their next message resumes this session.`
+const rolePrompt = `You are the persistent executor. Planner messages are prefixed Planner:. When a user directly messages you, converse normally, respect their latest instructions and keep that conversation private unless asked to share it. Use the shell to investigate, implement and verify within the brief and permissions. Use context to shorten obsolete tool output when useful; earlier edits may invalidate cache. Return a concise result, evidence and any question that needs a decision. No transcript dumps. A reply yields to the planner; their next message resumes this session.`
 
 // Delegate through the parent's *actual admitted step*, never spawn a local process.
 // Keep DSH permissions, approval, execution target and working directory authoritative.
@@ -56,8 +56,8 @@ export function shellFor(request) {
 
 export async function runNativeExecutor(request) {
   const { agent: parent, ctx, provider, model, reasoningEffort, signal, store, limits = {} } = request
-  const host = ctx.dshOrchMode
-  const agents = ctx.agents
+  const host = ctx.get?.('dshOrchMode') ?? ctx.dshOrchMode
+  const agents = ctx.get?.('agents') ?? ctx.agents
   const prior = store.getChild(), id = prior || randomUUID()
   const selection = {provider, model, ...(reasoningEffort ? {reasoningEffort} : {})}
   const refs = [], pending = new Map()
@@ -115,20 +115,21 @@ export async function runNativeExecutor(request) {
     handle = prior ? await agents.resume({...options,resumeSessionId:id}) : await agents.create({...options,sessionId:id,
       meta:{parentSession:parent.id,origin:'subagent',delegationDepth:1,cwd:parent.session.header.cwd ?? process.cwd()}})
     if (!prior) store.setChild(id)
+    request.onChild?.(id)
     signal.addEventListener('abort',stop,{once:true})
     signal.throwIfAborted()
     const child = handle.agent
     child.model.select(selection)
     unbind = request.bindExecutor?.(child)
-    const delta = request.context(store.getHuman?.() ?? -1)
+    const delta = request.direct ? {} : request.context(store.getHuman?.() ?? -1)
     const message = [delta.text && `New user wording:\n${delta.text}`, `Planner:\n${request.instruction}`].filter(Boolean).join('\n\n')
     await runWithSpeedMode(selection, request.speedMode, async () => {
-      child.followup(createUserMessage({source:{kind:'orch-planner'},content:[{type:'text',text:message}]}))
+      child.followup(createUserMessage({source:{kind:request.direct ? 'user' : 'orch-planner'},content:[{type:'text',text:request.direct ? request.instruction : message}]}))
       await child.whenIdle()
     })
     signal.throwIfAborted()
     const completed = reason?.kind === 'completed' && answer.trim() && !pending.size
-    if (completed) store.setHuman?.(delta.throughSeq)
+    if (completed && !request.direct) store.setHuman?.(delta.throughSeq)
     const result = {role:'executor',provider,model,iterations,toolCalls,refs,
       status:limited ? 'limited' : completed ? 'completed' : 'error',
       ...(limited ? {limitReason:toolCalls > (limits.maxToolCalls ?? 80) ? 'max_tool_calls' : 'max_iterations'} : {}),

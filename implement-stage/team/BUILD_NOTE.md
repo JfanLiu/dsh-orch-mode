@@ -1,0 +1,2 @@
+F0 Open child and direct chat (npm run test:integration, Web); F1 persisted roster (node --test tests/orch-team.test.mjs); F2 management and user authorization; F3 parallel dispatch; F4 intervention, stop and UI. All MUST. Final check npm run build && npm test && npm run test:integration. Independent 60506 Web acceptance.
+F0 runtime spine passed `npm run test:integration`: missing ToolStep export fixed via /pipeline, Cordis scoped getter fixed via ctx.get. Cold history, real restricted shell and Planner→user→Planner same ID verified. UI acceptance separately on Web.
