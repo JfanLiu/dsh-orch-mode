@@ -11,6 +11,20 @@ window.__ModuleLoader__.load({
 		const dictionaries = {
 			en: {
 				orchRoleSettings: "Orchestrator models",
+				orchTeamCount: "{n} executors",
+				orchTeamAdd: "Add executor",
+				orchTeamMain: "Primary",
+				orchTeamName: "Name",
+				orchTeamDuty: "Responsibility (optional)",
+				orchTeamIdle: "Idle",
+				orchTeamModel: "Change model",
+				orchTeamRename: "Rename",
+				orchTeamRemove: "Remove",
+				orchTeamConfirm: "Remove {name} from this session?",
+				orchTeamApply: "Save",
+				orchTeamCancel: "Cancel",
+				orchTeamInherit: "Use primary model",
+				orchTeamOpen: "Open {name}’s conversation",
 				orchPlannerLabel: "Planner model",
 				orchPlannerEffort: "Planner · Reasoning",
 				orchExecutorLabel: "Executor model",
@@ -43,6 +57,24 @@ window.__ModuleLoader__.load({
 				orchCardRetry: "Retry loading output",
 				orchCardMore: "Read more",
 				orchCardOffline: "Reconnecting…",
+				orchChatOpen: "Open executor conversation",
+				orchChatTitle: "Executor conversation",
+				orchChatBack: "Back to planner",
+				orchChatUser: "You",
+				orchChatTool: "Tool",
+				orchChatEarlier: "Load earlier messages",
+				orchChatInput: "Message the executor directly…",
+				orchChatHelp: "Enter to send · Shift+Enter for a new line",
+				orchChatSend: "Send",
+				orchChatStop: "Stop executor",
+				orchChatBusy: "Wait for this executor to finish or stop it before sending.",
+				orchChatLoading: "Loading messages…",
+				orchChatEmpty: "No messages yet.",
+				orchChatArchived: "Archived executor · read only",
+				orchChatLong: "Use at most 64,000 characters per message.",
+				orchChatFailed: "Cannot load the executor conversation.",
+				orchChatUnconfirmed: "Action not confirmed. Check the conversation before trying again.",
+				orchChatRefresh: "Refresh",
 				orchExchangeBrief: "Planner → Executor",
 				orchExchangeReply: "Executor → Planner",
 				orchExchangeProcess: "Execution steps",
@@ -133,6 +165,20 @@ window.__ModuleLoader__.load({
 			},
 			zh: {
 				orchRoleSettings: "编排模型设置",
+				orchTeamCount: "{n} 个执行者",
+				orchTeamAdd: "添加执行者",
+				orchTeamMain: "主执行者",
+				orchTeamName: "名称",
+				orchTeamDuty: "职责（选填）",
+				orchTeamIdle: "空闲",
+				orchTeamModel: "切换模型",
+				orchTeamRename: "改名",
+				orchTeamRemove: "移除",
+				orchTeamConfirm: "确认从当前会话移除 {name}？",
+				orchTeamApply: "保存",
+				orchTeamCancel: "取消",
+				orchTeamInherit: "沿用主执行者模型",
+				orchTeamOpen: "打开 {name} 的会话",
 				orchPlannerLabel: "编排模型",
 				orchPlannerEffort: "编排 · 推理等级",
 				orchExecutorLabel: "执行模型",
@@ -165,6 +211,24 @@ window.__ModuleLoader__.load({
 				orchCardRetry: "重新加载输出",
 				orchCardMore: "继续读取",
 				orchCardOffline: "正在重连…",
+				orchChatOpen: "打开执行者会话",
+				orchChatTitle: "执行者会话",
+				orchChatBack: "返回编排会话",
+				orchChatUser: "你",
+				orchChatTool: "工具",
+				orchChatEarlier: "加载更早的消息",
+				orchChatInput: "直接给执行者发消息…",
+				orchChatHelp: "Enter 发送 · Shift+Enter 换行",
+				orchChatSend: "发送",
+				orchChatStop: "停止执行者",
+				orchChatBusy: "执行者正在工作，完成或停止后即可发送。",
+				orchChatLoading: "正在加载消息…",
+				orchChatEmpty: "暂无消息。",
+				orchChatArchived: "已归档的执行者 · 仅可查看",
+				orchChatLong: "每条消息最多 64,000 个字符。",
+				orchChatFailed: "无法加载执行者会话。",
+				orchChatUnconfirmed: "尚未确认操作结果，请先刷新会话核对后再试。",
+				orchChatRefresh: "刷新",
 				orchExchangeBrief: "编排 → 执行",
 				orchExchangeReply: "执行 → 编排",
 				orchExchangeProcess: "执行过程",
@@ -530,6 +594,8 @@ window.__ModuleLoader__.load({
 					plannerRoute,
 					models,
 					executorRoute,
+					childId: text(value.childId) ? value.childId : null,
+					executors: Array.isArray(value.executors) ? value.executors.filter(m => text(m?.id) && text(m.name)) : [],
 					executorSwitch: value.executorSwitch,
 					catalogStatus,
 					catalogLoading: value.catalogLoading === true || catalogStatus.some((item) => item.status === "loading"),
@@ -647,6 +713,7 @@ window.__ModuleLoader__.load({
 						...payload
 					}, request.signal);
 					if (write !== request || !eligible()) return "stale";
+					if (!response?.ok && endpoint === 'orch/team' && text(response?.error?.message)) return { error: response.error.message };
 					if (!response?.ok) return {
 						"orch-busy": "busy"
 					}[response?.error?.code] ?? "failed";
@@ -739,6 +806,26 @@ window.__ModuleLoader__.load({
 				getSnapshot: () => snapshot,
 				generation,
 				activity: (payload, signal) => rpc('orch/activity', { ...payload, sessionId }, signal),
+				async team(payload) {
+					if (!eligible() || write || !snapshot.enabled || snapshot.error) return 'unavailable';
+					const { action, executor, childId } = payload;
+					const member = snapshot.executors.find(m => m.id === executor);
+					if (!member && action !== 'add') return 'stale';
+					if (action === 'stop') {
+						if (!member.busy || !childId || member.childId !== childId) return 'stale';
+						try {
+							const result = await rpc('orch/chat', { sessionId, childId, action });
+							return result?.ok ? 'ok' : { error: result?.error?.message };
+						} catch { return 'failed'; } finally { void refresh(true); }
+					}
+					if (action === 'remove' && (member.id === 'main' || member.busy)) return 'busy';
+					return commit('orch/team', payload, next => {
+						if (action === 'add') return next.executors.some(m => m.name === payload.name);
+						const changed = next.executors.find(m => m.id === executor);
+						if (action === 'remove') return !changed;
+						return action === 'rename' ? changed?.name === payload.name : changed?.selection === payload.model;
+					});
+				},
 				refresh,
 				select,
 				selectPlanner,
@@ -1035,11 +1122,16 @@ window.__ModuleLoader__.load({
 			});
 			return rows;
 		}
+		function showTeam(members = []) {
+			return members.length > 1 || members.length === 1 && (members[0].id !== 'main' || members[0].name !== '默认' || text(members[0].duty));
+		}
 		function capsuleTriggerText({ orchState, directoryState, t }) {
 			const planner = activePlannerInfo(orchState, directoryState, t);
 			const executor = activeExecutorInfo(orchState, t);
 			const pName = planner.speedLabel ? `${planner.label} ⚡${planner.speedLabel}` : planner.label;
-			const eName = executor.speedLabel ? `${executor.label} ⚡${executor.speedLabel}` : executor.label;
+			const members = orchState.executors;
+			const eName = showTeam(members) ? members.length > 1 ? fill(t('orchTeamCount'), { n: members.length }) : members[0].name
+				: executor.speedLabel ? `${executor.label} ⚡${executor.speedLabel}` : executor.label;
 			return `${fill(t("orchPlannerSummary"), { model: pName })} · ${fill(t("orchExecutorSummary"), { model: eName })}`;
 		}
 		function formatClock(ms) {
@@ -1294,8 +1386,111 @@ window.__ModuleLoader__.load({
 			});
 		}
 		//#endregion
+		//#region src/client/executor-roster.jsx
+		function teamPayload(action, member, fields = {}) {
+			const name = fields.name?.trim(), duty = fields.duty?.trim();
+			if (action === 'add') return { action, name, ...(duty ? { duty } : {}), ...(fields.model ? { model: fields.model } : {}) };
+			const target = { action, executor: member.id };
+			if (action === 'stop') return { ...target, childId: member.childId };
+			if (action === 'rename') return { ...target, name };
+			if (action === 'select') return { ...target, model: fields.model, ...(fields.effort !== undefined ? { reasoningEffort: fields.effort || null } : {}) };
+			return target;
+		}
+		function teamEfforts(model, groups, controls) {
+			if (!model) return [];
+			const directory = groups?.find(g => g.id === model.provider)?.models?.find(m => m.id === model.model);
+			const active = controls?.provider === model.provider && controls?.model === model.model ? controls : null;
+			const efforts = model.reasoning?.efforts ?? directory?.reasoning?.efforts ?? active?.efforts ?? [];
+			return efforts.map(e => typeof e === 'string' ? { id: e, name: active?.effortNames?.[e] ?? e } : e).filter(e => text(e?.id));
+		}
+		function TeamEditor({ member, action, onSave, cancel, disabled, t, models, groups, controls }) {
+			const [name, setName] = react.useState(member?.name ?? '');
+			const [duty, setDuty] = react.useState('');
+			const [model, setModel] = react.useState(member?.selection ?? '');
+			const [effort, setEffort] = react.useState(member?.options?.reasoningEffort ?? '');
+			const selected = models.find(m => m.id === model);
+			const efforts = action === 'select' ? teamEfforts(selected, groups, controls) : [];
+			const chooseName = action === 'rename' || action === 'add';
+			const submit = () => onSave(teamPayload(action, member, { name, duty, model, effort: efforts.length > 0 ? effort : undefined }));
+			const invalid = disabled || chooseName && (!name.trim() || name.trim() === member?.name)
+				|| action === 'remove' && (member.busy || member.id === 'main') || action === 'select' && !selected;
+			const input = (key, value, change, maxLength) => el('input', { className: 'dshOrchInput',
+				'aria-label': t(key), placeholder: t(key), value, maxLength, disabled, onChange: e => change(e.target.value),
+				onKeyDown: e => { if (chatEnter(e)) { e.preventDefault(); if (!invalid) submit(); } } });
+			return el('div', { className: 'dshOrchSeatConfirm' },
+				action === 'remove' && el('span', null, fill(t('orchTeamConfirm'), { name: member.name })),
+				chooseName && input('orchTeamName', name, setName, 40),
+				action === 'add' && input('orchTeamDuty', duty, setDuty, 300),
+				(action === 'select' || action === 'add') && el('select', { className: 'dshOrchInput',
+					'aria-label': t('orchExecutorLabel'), value: model, disabled,
+					onChange: e => { setModel(e.target.value); setEffort(''); } },
+					action === 'add' ? el('option', { value: '' }, t('orchTeamInherit')) : !selected && el('option', { value: model, disabled: true }, member.model || t('orchChooseExecutor')),
+					models.map(m => react_jsx_runtime.jsx('option', { value: m.id, children: `${m.providerName ?? m.provider} · ${m.name}` }, m.id))),
+				efforts.length > 0 && el('select', { className: 'dshOrchInput', value: effort, disabled,
+					'aria-label': t('orchExecutorEffort'), onChange: e => setEffort(e.target.value) },
+					el('option', { value: '' }, t('orchInherit')),
+					efforts.map(e => react_jsx_runtime.jsx('option', { value: e.id, children: e.name ?? e.id }, e.id))),
+				el('div', { className: 'dshOrchSeatConfirmActions' },
+					el('button', { type: 'button', className: 'dshOrchButton', onClick: cancel, disabled }, t('orchTeamCancel')),
+					el('button', { type: 'button', className: 'dshOrchButton', 'data-danger': action === 'remove' || undefined,
+						onClick: submit, disabled: invalid }, t(action === 'remove' ? 'orchTeamRemove' : action === 'add' ? 'orchTeamAdd' : 'orchTeamApply'))));
+		}
+		function TeamRoster({ t, state, store, groups, openChat }) {
+			const [editing, edit] = react.useState(null), [error, fail] = react.useState(null);
+			const [pending, pendingSet] = react.useState(false), active = react.useRef(false);
+			const members = state.executors, team = showTeam(members), disabled = pending || state.saving || state.error;
+			const models = state.models.filter(m => !m.external && m.roles.includes('executor'));
+			// Status reads are scoped to an open menu. This never starts an agent.
+			react.useEffect(() => {
+				if (!team || !members.some(m => m.busy)) return;
+				const timer = setTimeout(() => store.refresh(), 2500);
+				return () => clearTimeout(timer);
+			}, [members, team, store]);
+			function choose(action, member) {
+				fail(null);
+				edit(action ? { action, id: member?.id } : null);
+			}
+			async function save(payload) {
+				if (disabled || active.current) return;
+				active.current = true;
+				pendingSet(true);
+				fail(null);
+				try {
+					const result = await store.team(payload);
+					if (result === 'ok') edit(null);
+					else fail(result?.error || t(result === 'busy' ? 'orchSettingsBusy' : result === 'stale' ? 'orchResetChanged' : 'orchSettingFailed'));
+				} finally { active.current = false; pendingSet(false); }
+			}
+			const editor = member => editing && editing.id === member?.id && react_jsx_runtime.jsx(TeamEditor, {
+				member, action: editing.action, onSave: save, cancel: () => choose(null), disabled, t, models, groups, controls: state.controls.executor
+			}, `${editing.id}:${editing.action}`);
+			const action = (member, kind, label) => el('button', { type: 'button', className: 'dshOrchTeamAction', disabled,
+				'aria-label': `${t(label)} · ${member.name}`, onClick: () => kind === 'stop' ? save(teamPayload(kind, member)) : choose(kind, member) }, t(label));
+			return el('div', { className: 'dshOrchSeatGroup dshOrchTeam' },
+				team && members.map(m => {
+					const open = fill(t('orchTeamOpen'), { name: m.name });
+					const model = models.find(item => item.id === m.selection)?.name ?? m.model;
+					const used = m.usage && (m.usage.uncachedInput ?? 0) + (m.usage.cacheRead ?? 0) + (m.usage.cacheWrite ?? 0) + (m.usage.output ?? 0);
+					return react_jsx_runtime.jsxs('div', { className: 'dshOrchMember', children: [
+						el('button', { type: 'button', className: 'dshOrchSeatRow', title: open, 'aria-label': open,
+							'aria-haspopup': 'dialog', disabled: !m.childId, onClick: () => openChat(m.childId, m.name) },
+							el('strong', null, m.name), m.id === 'main' && el('small', null, t('orchTeamMain')),
+							el('span', { className: 'dshOrchSeatRowValue', 'data-busy': !!m.busy }, t(m.busy ? 'orchActRunning' : 'orchTeamIdle')),
+							m.childId && el('span', { 'aria-hidden': true }, '↗')),
+						m.duty && el('div', { className: 'dshOrchSeatNote' }, m.duty),
+						el('div', { className: 'dshOrchSeatNote' }, [model, m.options?.reasoningEffort, used > 0 && `${cardNumber.format(used)} tok`].filter(Boolean).join(' · ')),
+						el('div', { className: 'dshOrchMemberActions' }, action(m, 'select', 'orchTeamModel'), action(m, 'rename', 'orchTeamRename'),
+							m.busy && m.childId && action(m, 'stop', 'orchChatStop'), !m.busy && m.id !== 'main' && action(m, 'remove', 'orchTeamRemove')),
+						editor(m)
+					] }, m.id);
+				}),
+				members.length < 12 && editing?.action !== 'add' && el('button', { type: 'button', disabled,
+					className: 'dshOrchSeatRow', onClick: () => choose('add') }, `＋ ${t('orchTeamAdd')}`),
+				editor(), error && el('div', { className: 'dshOrchSeatError', role: 'alert' }, error));
+		}
+		//#endregion
 		//#region src/client/orch-model-capsule.jsx
-		function OrchModelCapsule({ sessionId, t, composer, modelDirectories, available, useProjection }) {
+		function OrchModelCapsule({ sessionId, t, composer, modelDirectories, available, useProjection, openChat }) {
 			const store = composer.forSession(sessionId);
 			const state = (0, react.useSyncExternalStore)(store.subscribe, store.getSnapshot, store.getSnapshot);
 			const preset = typeof useProjection === "function" ? useProjection("agentPreset") : void 0;
@@ -1429,6 +1624,12 @@ window.__ModuleLoader__.load({
 				return (u.uncachedInput ?? 0) + (u.output ?? 0) + (u.cacheSamples > 0 ? u.cacheRead ?? 0 : 0) + (u.writeSamples > 0 ? u.cacheWrite ?? 0 : 0);
 			};
 			const errorMessage = saveError || (state.error ? tr("orchReadFailed") : null);
+			const team = ready && showTeam(state.executors);
+			const goToChat = (childId, identity) => {
+				setOpen(false);
+				rootRef.current?.querySelector('.dshOrchSeatTrigger')?.focus();
+				openChat(childId, identity);
+			};
 			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 				className: "dshOrchModeSeat",
 				ref: rootRef,
@@ -1455,6 +1656,7 @@ window.__ModuleLoader__.load({
 					className: "dshOrchSeatPopover",
 					role: "menu",
 					children: [
+						team && react_jsx_runtime.jsx(TeamRoster, { t: tr, state, store, groups: directoryState?.groups, openChat: goToChat }, sessionId),
 						rows.map((row) => {
 							const isOpen = expanded === row.id;
 							const q = query.trim().toLowerCase();
@@ -1474,7 +1676,7 @@ window.__ModuleLoader__.load({
 									children: [
 										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 											className: "dshOrchSeatRowLabel",
-											children: row.label
+											children: team && row.id.startsWith('executor-') ? `${tr('orchTeamMain')} · ${row.label}` : row.label
 										}),
 										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 											className: "dshOrchSeatRowValue",
@@ -1511,6 +1713,11 @@ window.__ModuleLoader__.load({
 								})]
 							}, row.id);
 						}),
+						ready && !team && state.childId && openChat && el('button', {
+							type: 'button', role: 'menuitem', className: 'dshOrchSeatRow', 'aria-haspopup': 'dialog',
+							onClick: () => goToChat(state.childId)
+						}, tr('orchChatOpen'), el('span', { 'aria-hidden': true }, '↗')),
+						ready && !team && state.executors?.length > 0 && react_jsx_runtime.jsx(TeamRoster, { t: tr, state, store, groups: directoryState?.groups, openChat: goToChat }, sessionId),
 						ready && (0, react_jsx_runtime.jsx)("div", {
 							className: "dshOrchSeatConfirm", role: "status",
 							children: tr(state.executorSwitch === "step" ? "orchSwitchStep" : state.executorSwitch === "delegation" ? "orchSwitchLater" : "orchSwitchHint")
@@ -1828,6 +2035,12 @@ window.__ModuleLoader__.load({
 		};
 		// Cards read only public records, never raw LLM messages. Keep the cursor across
 		// transport restarts. Completed cards fetch a single summary until opened.
+		function activityChildId(page) {
+			// Only this call's persisted binding is authoritative. A reset, model
+			// switch or later executor selection must never retarget an old card.
+			const id = page?.childId ?? page?.events?.findLast(e => text(e.childId))?.childId;
+			return text(id) ? id : undefined;
+		}
 		function useActivity(store, callId, live, expanded) {
 			const [log, setLog] = react.useState({ events: [] });
 			const cursor = react.useRef(0);
@@ -1852,15 +2065,16 @@ window.__ModuleLoader__.load({
 							if (!response?.ok) throw Error('activity');
 							const { events, more, active, known } = response.value;
 							const finish = events.findLast(e => e.kind === 'finish');
+							const childId = activityChildId(response.value);
 							if (summary) {
-								if (finish) setLog(old => ({ ...old, finish, error: false }));
+								if (finish || childId) setLog(old => ({ ...old, childId: childId ?? old.childId, finish: finish ?? old.finish, error: false }));
 								return;
 							}
 							const delta = events.filter(e => e.seq > cursor.current);
 							if (delta.length) cursor.current = delta.at(-1).seq;
 							const interrupted = known && !active && !more;
 							setLog(old => ({ events: delta.length ? old.events.concat(delta) : old.events,
-								finish: finish ?? old.finish, interrupted: interrupted && !finish && !old.finish }));
+								childId: childId ?? old.childId, finish: finish ?? old.finish, interrupted: interrupted && !finish && !old.finish }));
 							if (finish || (!more && (!live || interrupted))) return;
 							follow = !more;
 						}
@@ -1942,7 +2156,7 @@ window.__ModuleLoader__.load({
 			const shown = open ? rows : running ? rows.filter(row => row.kind === 'action').slice(-3) : [];
 			return { failed, mode, open, shown };
 		}
-		function OrchWorkCard({ t, store, callId, data }) {
+		function OrchWorkCard({ t, store, callId, data, openChat }) {
 			const result = data.value;
 			const live = data.running || result?.status === 'running';
 			const [opened, setOpened] = react.useState(null);
@@ -1964,6 +2178,9 @@ window.__ModuleLoader__.load({
 				if (running && open && following.current && body.current && !body.current.querySelector("details[open]")) body.current.scrollTop = body.current.scrollHeight;
 			}, [log.events, running, open]);
 			const title = running ? t('orchActRunning') : Object.hasOwn(STATUS, status) ? t(STATUS[status]) : status;
+			const executorName = finish?.executorName ?? log.events.find(e => e.kind === 'start')?.executorName;
+			const identity = executorName && executorName !== '默认' ? executorName : undefined;
+			const modelLabel = finish?.model || model || result?.model || t('orchExecutor');
 			const callCount = finish?.calls ?? result?.toolCalls ?? calls;
 			const from = finish?.start ?? start;
 			const stats = [fill(t('orchCardCalls'), { n: Math.max(calls, callCount) }),
@@ -1978,11 +2195,15 @@ window.__ModuleLoader__.load({
 			const warning = failed && (lastFailure?.output || reply || title);
 			const textBlock = (title, text) => text && el('section', { className: 'dshOrchTextBody' }, el('strong', null, title), react_jsx_runtime.jsx(OrchMarkdown, { text }));
 			return el('section', { className: 'dshOrchCard', 'aria-label': t('orchExchangeTitle') },
-				el('button', { type: 'button', className: 'dshOrchHead', 'aria-expanded': open,
-					onClick: () => { following.current = true; setOpened({ mode, value: !open }); } },
-					el('span', { className: 'dshOrchStepStatus', 'data-status': failed ? 'failed' : status }, title),
-					el('strong', { className: 'dshOrchStepName' }, finish?.model || model || result?.model || t('orchExecutor')),
-					!running && stats[0], from && (running || finish) && duration((finish?.at ?? now) - from), open ? '▾' : '▸'),
+				el('div', { className: 'dshOrchCardTop' },
+					el('button', { type: 'button', className: 'dshOrchHead', 'aria-expanded': open,
+						onClick: () => { following.current = true; setOpened({ mode, value: !open }); } },
+						el('span', { className: 'dshOrchStepStatus', 'data-status': failed ? 'failed' : status }, title),
+						el('strong', { className: 'dshOrchStepName' }, identity ? `${identity} · ${modelLabel}` : modelLabel),
+						!running && stats[0], from && (running || finish) && duration((finish?.at ?? now) - from), open ? '▾' : '▸'),
+					log.childId && openChat && el('button', { type: 'button', className: 'dshOrchRead dshOrchChatOpen',
+						'aria-label': t('orchChatOpen'), title: t('orchChatOpen'), 'aria-haspopup': 'dialog',
+						onClick: () => openChat(log.childId, identity) }, '↗')),
 				warning && el('div', { className: 'dshOrchWarning' }, warning.slice(0, 360)),
 				(open || running) && el('div', { className: 'dshOrchScroll', ref: body, onScroll: e => {
 					const s = e.currentTarget;
@@ -2094,15 +2315,178 @@ window.__ModuleLoader__.load({
 				};
 			}
 		};
-		function OrchExchangeNode({ node, t, store, useProjection }) {
-			return useProjection("agentPreset") === "orchestrator" ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(Exchange, {
-				node,
-				t,
-				store
-			}) : null;
+		function OrchExchangeNode({ node, t, store, useProjection, openChat, sessionId }) {
+			return useProjection("agentPreset") === "orchestrator" ? react_jsx_runtime.jsx(OrchWorkCard,
+				{ t, store, openChat, callId: node.id, data: node.data }, JSON.stringify([sessionId, node.id])) : null;
 		}
-		function Exchange({ node, t, store }) {
-			return react_jsx_runtime.jsx(OrchWorkCard, { t, store, callId: node.id, data: node.data }, node.id);
+		//#endregion
+		//#region src/client/executor-chat.js
+		// A modal owned by this plugin keeps the planner mounted even when the
+		// originating card scrolls out of view. Never resume a child as a root or
+		// send via the generic subagent composer: only Orch owns its tool policy.
+		function createChatLayer(rpc, generation) {
+			const listeners = new Set();
+			let target = null;
+			function publish(value) {
+				target = value;
+				for (const notify of listeners) notify();
+			}
+			return {
+				subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+				getSnapshot: () => target,
+				close: () => publish(null),
+				open(sessionId, childId, identity) {
+					if (!text(sessionId) || !text(childId) || sessionId === childId) return;
+					const request = (params, signal) => rpc('orch/chat', { ...params, sessionId, childId }, signal);
+					publish({ key: JSON.stringify([sessionId, childId]), identity, timeline: createChatTimeline(request, generation) });
+				}
+			};
+		}
+		function createChatTimeline(request, generation, page = globalThis.document) {
+			const listeners = new Set();
+			let state = { messages: [], ready: false, busy: false, pending: false };
+			let reading, poll, off;
+			const publish = delta => {
+				state = { ...state, ...delta };
+				for (const notify of listeners) notify();
+			};
+			const connected = () => !generation || !!generation.getSnapshot();
+			const clear = () => { clearTimeout(poll); reading?.abort(); reading = undefined; };
+			async function load(earlier = false) {
+				if (!listeners.size || state.pending || (earlier && (!count(state.before) || state.paging))) return;
+				clear();
+				if (page?.visibilityState === 'hidden') return;
+				if (!connected()) return publish({ paging: false, offline: true });
+				const { signal } = reading = new AbortController();
+				const pageRequest = earlier ? { before: state.before } : {};
+				publish({ paging: earlier, offline: false });
+				try {
+					const result = await request({ action: 'history', ...pageRequest }, signal);
+					if (signal.aborted) return;
+					if (!result?.ok || !Array.isArray(result.value?.messages)) throw Error(result?.error?.message ?? '');
+					const data = result.value;
+					// A live page can overlap a previous page or replace streaming text.
+					// A long disconnect can move the newest page past the entire loaded
+					// range. Rebase on its cursor rather than hiding the intervening gap.
+					const rebase = !earlier && (!state.messages.length || data.before > state.messages.at(-1).seq);
+					const bySeq = new Map(rebase ? [] : state.messages.map(m => [m.seq, m]));
+					for (const m of data.messages) if (count(m.seq)) bySeq.set(m.seq, m);
+					const next = { messages: [...bySeq.values()].sort((a, b) => a.seq - b.seq),
+						before: earlier || rebase ? data.before : state.before,
+						paging: false, ready: true, archived: !!data.archived, readError: null };
+					if (!earlier) Object.assign(next, { busy: !!data.busy, live: data.live, model: data.model, error: data.error });
+					publish(next);
+				} catch (err) {
+					if (!signal.aborted) publish({ paging: false, readError: err.message || true });
+				} finally {
+					if (!signal.aborted && state.busy && listeners.size) poll = setTimeout(refresh, state.readError ? 3000 : 900);
+				}
+			}
+			const refresh = () => load();
+			async function act(action, draft) {
+				if (!listeners.size || !state.ready || state.archived || state.pending || !connected()) return false;
+				if (action === 'send' ? state.busy || !text(draft) || draft.length > 64000 : action !== 'stop' || !state.busy) return false;
+				clear();
+				publish({ pending: true, paging: false, actionError: null });
+				try {
+					// Only retry history reads, never replay a send on reconnect.
+					const result = await request(action === 'send' ? { action, text: draft } : { action });
+					if (!result?.ok) throw Error(result?.error?.message ?? '');
+					publish({ busy: result.value?.busy !== false, error: null });
+					return true;
+				} catch (err) {
+					publish({ actionError: err.message || true });
+					return false;
+				} finally {
+					publish({ pending: false });
+					void refresh();
+				}
+			}
+			return {
+				getSnapshot: () => state, refresh, earlier: () => load(true), act,
+				subscribe(fn) {
+					listeners.add(fn);
+					if (listeners.size === 1) {
+						off = generation?.subscribe(refresh);
+						page?.addEventListener('visibilitychange', refresh);
+						void refresh();
+					}
+					return () => {
+						listeners.delete(fn);
+						if (listeners.size) return;
+						clear(); off?.(); page?.removeEventListener('visibilitychange', refresh);
+					};
+				}
+			};
+		}
+		function ExecutorChatOverlay({ chat, t }) {
+			const target = react.useSyncExternalStore(chat.subscribe, chat.getSnapshot, chat.getSnapshot);
+			return target && react_jsx_runtime.jsx(ExecutorChat, { timeline: target.timeline, identity: target.identity, close: chat.close, t }, target.key);
+		}
+		function chatEnter(e) {
+			return e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing && e.keyCode !== 229;
+		}
+		function ExecutorChat({ timeline, identity, close, t }) {
+			const view = react.useSyncExternalStore(timeline.subscribe, timeline.getSnapshot, timeline.getSnapshot);
+			const [draft, setDraft] = react.useState('');
+			const dialog = react.useRef(null), scroll = react.useRef(null), input = react.useRef(null);
+			const follow = react.useRef(true), anchor = react.useRef(null);
+			react.useLayoutEffect(() => {
+				const node = dialog.current;
+				node.showModal();
+				return () => node.close();
+			}, []);
+			react.useLayoutEffect(() => {
+				const node = scroll.current;
+				if (anchor.current != null && !view.paging) {
+					node.scrollTop = node.scrollHeight - anchor.current;
+					anchor.current = null;
+				} else if (follow.current) node.scrollTop = node.scrollHeight;
+			}, [view.messages, view.live, view.paging]);
+			const locked = !view.ready || view.pending || view.offline;
+			const send = async () => {
+				if (locked || view.busy || !text(draft)) return;
+				if (await timeline.act('send', draft)) {
+					follow.current = true;
+					setDraft('');
+					input.current?.focus();
+				}
+			};
+			const failure = view.actionError || view.readError || view.error;
+			const roles = { user: 'orchChatUser', planner: 'orchPlanner', assistant: 'orchExecutor', tool: 'orchChatTool' };
+			const button = (label, onClick, disabled = false) => el('button', { type: 'button', className: 'dshOrchButton', disabled, onClick }, label);
+			return el('dialog', { ref: dialog, className: 'dshOrchChat', 'aria-label': t('orchChatTitle'),
+				onCancel: e => { e.preventDefault(); close(); }, onKeyDown: e => e.stopPropagation() },
+				el('header', null, button('← ' + t('orchChatBack'), close),
+					el('strong', null, identity || t('orchChatTitle')), el('span', { className: 'dshOrchMuted' }, view.model),
+					button(t('orchChatRefresh'), timeline.refresh, !!view.pending)),
+				el('div', { className: 'dshOrchChatLog', ref: scroll, tabIndex: 0, onScroll: e => {
+					const node = e.currentTarget;
+					follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 36;
+				} },
+					count(view.before) && button(view.paging ? '…' : t('orchChatEarlier'), () => {
+						const node = scroll.current;
+						follow.current = false;
+						anchor.current = node.scrollHeight - node.scrollTop;
+						void timeline.earlier();
+					}, locked || view.paging),
+					!failure && !view.messages.length && !view.live && el('p', { className: 'dshOrchMuted' }, t(view.ready ? 'orchChatEmpty' : 'orchChatLoading')),
+					view.messages.map(m => react_jsx_runtime.jsxs('article', { 'data-role': m.role, children: [
+						el('strong', { className: m.isError ? 'dshOrchError' : 'dshOrchMuted' }, m.tool || t(roles[m.role] ?? 'orchExecutor')),
+						el(m.role === 'tool' ? 'pre' : 'div', null, m.text)
+					] }, m.seq)),
+					view.live && el('article', null, el('strong', { className: 'dshOrchMuted' }, t('orchExecutor')), el('div', null, view.live))),
+				el('footer', null,
+					view.offline && el('div', { role: 'status' }, t('orchCardOffline')),
+					failure && el('div', { className: 'dshOrchError', role: 'alert' }, typeof failure === 'string' ? failure : t(view.actionError ? 'orchChatUnconfirmed' : 'orchChatFailed')),
+					view.archived && el('div', { role: 'status' }, t('orchChatArchived')),
+					!view.archived && draft.length > 64000 && el('div', { role: 'alert', className: 'dshOrchError' }, t('orchChatLong')),
+					!view.archived && el('textarea', { className: 'dshOrchInput', ref: input, rows: 3, value: draft, readOnly: view.pending,
+						placeholder: t('orchChatInput'), 'aria-label': t('orchChatInput'), onChange: e => setDraft(e.target.value),
+						onKeyDown: e => { if (chatEnter(e)) { e.preventDefault(); void send(); } } }),
+					!view.archived && el('div', { className: 'dshOrchDialogHeader' },
+						el('small', { className: 'dshOrchMuted', role: 'status' }, t(view.busy ? 'orchChatBusy' : 'orchChatHelp')),
+						view.busy ? button(t('orchChatStop'), () => timeline.act('stop'), locked) : button(t('orchChatSend'), send, locked || !text(draft) || draft.length > 64000))));
 		}
 		//#endregion
 		//#region src/client/style.js
@@ -2121,6 +2505,23 @@ window.__ModuleLoader__.load({
 }
 .dshOrchExecutor { max-width:min(24vw,18em); }
 .dshOrchActivity { max-width:min(44vw,28em); }
+.dshOrchCardTop{display:flex;align-items:center;gap:4px}
+.dshOrchCardTop .dshOrchChatOpen{flex:none;justify-content:center;width:30px;height:30px;font-size:18px}
+dialog.dshOrchChat{position:fixed;inset:0;box-sizing:border-box;width:100%;max-width:none;height:100dvh;max-height:none;margin:0;padding:0;border:0;overflow:hidden;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);font:inherit;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+dialog.dshOrchChat[open]{display:grid;pointer-events:auto;grid-template-rows:auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr)}
+.dshOrchChat>:is(header,footer,.dshOrchChatLog){padding:14px max(16px,calc((100% - 54rem)/2));min-width:0}
+.dshOrchChat>header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);padding-top:max(12px,env(safe-area-inset-top))}
+.dshOrchChat>header span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dshOrchChat>footer{display:grid;gap:8px;border-top:1px solid var(--dsw-alias-border-l1);padding-bottom:max(12px,env(safe-area-inset-bottom))}
+.dshOrchChat>footer [role=alert]{max-height:14dvh;overflow:auto;white-space:pre-wrap}
+.dshOrchChat textarea{resize:vertical;min-height:2.5em;max-height:28dvh;font-size:16px;field-sizing:content}
+.dshOrchChat .dshOrchButton{flex:none}
+.dshOrchChatLog{overflow:auto;overscroll-behavior:contain;overflow-anchor:none;user-select:text}
+.dshOrchChatLog article{padding:12px 0;white-space:pre-wrap}
+.dshOrchChatLog strong{display:block;font-size:12px;margin-bottom:5px}
+.dshOrchChatLog article[data-role=user]{margin-inline-start:auto;max-width:90%;width:fit-content;padding:10px 14px;border-radius:14px;background:var(--dsw-alias-interactive-bg-hover)}
+.dshOrchChatLog article[data-role=planner]{padding-inline-start:12px;border-inline-start:2px solid var(--dsw-alias-border-l1)}
+.dshOrchChatLog pre{max-height:48dvh;overflow:auto;padding:10px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--dsw-alias-markdown-code-block);border-radius:8px;font-size:13px}
 .dshOrchPill[data-active] { color:var(--dsw-alias-label-primary);font-weight:600; }
 .dshOrchPill:hover,.dshOrchButton:hover { background:var(--dsw-alias-interactive-bg-hover); }
 .dshOrchDialog {
@@ -2218,6 +2619,16 @@ window.__ModuleLoader__.load({
   font-size:13px;line-height:20px;
 }
 .dshOrchSeatGroup{display:grid;gap:2px;padding:2px 0}
+.dshOrchTeam,.dshOrchMember{min-width:0;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+.dshOrchMember{display:grid;padding:5px 0;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dshOrchMember .dshOrchSeatRow strong{max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dshOrchMember [data-busy=true]{color:var(--dsw-alias-brand-primary)}
+.dshOrchMemberActions{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.dshOrchTeamAction{font:inherit;color:var(--dsw-alias-label-secondary);background:none;border:0;cursor:pointer;border-radius:6px;padding:4px 8px;font-size:12px}
+.dshOrchTeamAction:not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dshOrchTeamAction:disabled{cursor:default;opacity:.55}
+.dshOrchTeam [data-danger=true]{color:var(--dsw-alias-state-error-primary)}
+.dshOrchTeam .dshOrchInput{min-width:0}
 .dshOrchSeatGroup+.dshOrchSeatGroup{border-block-start:1px solid var(--dsw-alias-border-l1);margin-block-start:4px;padding-block-start:6px}
 .dshOrchSeatGroupLabel{padding:2px 8px;color:var(--dsw-alias-label-caption);font-size:11px;font-weight:600;letter-spacing:.02em}
 .dshOrchSeatRow{
@@ -2321,6 +2732,10 @@ window.__ModuleLoader__.load({
 			const modelDirectories = ctx.get("modelDirectories");
 			const rpc = (endpoint, payload, signal) => connection.rpc.call("/api", endpoint.startsWith(`${NS}/`) ? endpoint : `${NS}/${endpoint}`, payload, signal);
 			const composer = createOrchComposer(rpc, sessions, connection);
+			const chat = createChatLayer(rpc, connection.generation);
+			ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+				name: 'shell.overlay', id: `${NS}-executor-chat`, locale: NS, inject: () => ({ chat })
+			}, ExecutorChatOverlay));
 			ctx.effect(() => ctx.locale.register(NS, dictionaries), `${NS}: translations`);
 			ctx.effect(() => {
 				const style = document.createElement("style");
@@ -2333,6 +2748,7 @@ window.__ModuleLoader__.load({
 				sessionId,
 				composer,
 				store: composer.forSession(sessionId),
+				openChat: (childId, identity) => chat.open(sessionId, childId, identity),
 				modelDirectories,
 				available: !!sessionId && sessions.subagentAddress(sessionId) === void 0
 			});

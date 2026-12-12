@@ -1,7 +1,7 @@
 import { MAIN, roster, slotKey, memberOf, planAdd, validateRoster, authorize, invalid } from './orch-team.js'
 import { executorRoute } from './orch-executor.js'
 
-export function createMembers({ storeFor, open, catalog, selection, busy, select }) {
+export function createMembers({ storeFor, open, catalog, selection, busy, select, controlsFor }) {
   const key = (session, member) => slotKey(session.id,member.id)
   const dbFor = (session, member) => member.id === MAIN ? storeFor(session) : open(key(session,member))
   const rows = session => roster(storeFor(session))
@@ -12,7 +12,7 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
       const db=dbFor(session,m), picked=db.selection() || selection(db,models,session,agent)
       const {provider,model}=executorRoute(picked)
       return {...m, model,selection:picked, childId:db.childSessionId(), busy:busy.has(key(session,m)),
-        options:db.options('executor',provider,model),usage:db.totals().executor,intervened:!!db.chatChanged?.()}
+        options:db.options('executor',provider,model),usage:db.totals().executor,intervened:!!db.chatChanged?.(),unread:!!db.receipt?.() && !db.receipt().read}
     })
   }
   function native(model, models) {
@@ -24,11 +24,16 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
   }
   function add(session,agent,entries,group,fromUI=false) {
     const db=storeFor(session),prev=db.team() ?? {}
-    const {members,added}=planAdd(db,entries,group)
-    const grantSeq=fromUI ? prev.grantSeq : authorize(session,db,entries,group)
+    const grant=fromUI ? null : authorize(session,db,entries)
+    const {members,added}=planAdd(db,entries,grant?.group ?? group)
+    const grantSeq=grant?.seq ?? prev.grantSeq
     const models=catalog(),fallback=selection(db,models,session,agent)
-    const routes=entries.map(entry=>native(entry.model || fallback,models))
-    if (added.some(m=>busy.has(key(session,m)))) throw invalid('Executor busy.')
+    const routes=entries.map(entry=>{
+      const route=native(entry.model || fallback,models)
+      if (grant && route.id!==fallback && ![route.model,route.name].some(label=>label && grant.wording.toLowerCase().includes(label.toLowerCase()))) throw invalid('An explicit model request is required to override the inherited executor model.')
+      return route
+    })
+    if ((roster(db).length===1 && busy.has(session.id)) || added.some(m=>busy.has(key(session,m)))) throw invalid('Executor busy.')
     added.forEach((m,i)=>{
       const dest=dbFor(session,m), target=routes[i], route=executorRoute(target.id)
       const opts=db.options('executor',route.provider,route.model)
@@ -43,10 +48,11 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
     if (payload.action==='select') {
       const target=native(payload.model,catalog()), route=executorRoute(target.id)
       const effort=payload.reasoningEffort
-      if (effort!=null && !target.reasoning?.efforts?.some(e=>e.id===effort)) throw invalid('Unsupported reasoning effort')
+      if (effort!=null && !controlsFor(db,'executor',route,catalog()).efforts.includes(effort)) throw invalid('Unsupported reasoning effort')
       if (effort!==undefined) db.setOption('executor',route.provider,route.model,'reasoningEffort',effort)
       return select(session,agent,target.id,false,undefined,m)
     }
+    if (db.receipt?.() && !db.receipt().read) throw invalid('Collect the pending result first with orch_wait.')
     if (busy.has(id)) throw invalid('Wait for this executor to finish.')
     const prior=main.team() ?? {}, members=rows(session)
     if (payload.action==='rename') {

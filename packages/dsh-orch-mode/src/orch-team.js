@@ -32,7 +32,7 @@ export function validateRoster(members) {
 export function planAdd(db, entries, group) {
   const members = roster(db).slice()
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_TEAM) throw invalid('Specify 1–12 executors.')
-  const reuse = group && !db.team() && !db.childSessionId()
+  const reuse = group && !db.team()?.members && !db.childSessionId()
   if (reuse) members.shift()
   const added = entries.map(({name,duty}, i)=>({ id:reuse && !i ? MAIN : randomUUID(), name, duty:duty ?? '' }))
   return { members:validateRoster([...members,...added]), added }
@@ -40,7 +40,20 @@ export function planAdd(db, entries, group) {
 
 const counts = ['零','一','二','三','四','五','六','七','八','九','十','十一','十二']
 const number = value => value === '两' ? 2 : Number(value) || counts.indexOf(value)
-export function authorize(session, db, entries, group) {
+const wording = event => event.data.content.filter(b=>b.type==='text').map(b=>b.text).join(' ').normalize('NFKC').trim()
+const blocked = /[?？`“”「」"《》]|翻译|分析|为什么|假如|示例|如果|是否|讨论|解释|举例|撤销|取消创建|别建|不要(?:再)?(?:创建|新建|添加|加|开)|禁止(?:创建|新增)|\b(?:not create|don't create|never create|translate|example|if)\b/i
+const imperative = /^(?:请|麻烦|帮我|现在|给我|再|额外|please\s+)*(创建|新建|新开|开设|开|增加|新增|添加|加|安排|建立|设立|create|add|start)\s*(?:总共|共)?\s*([一二三四五六七八九十两]{1,2}|[0-9]{1,2})?\s*(?:个|名|位)?\s*(?:(sol|astra)\s*)?(?:执行者|执行模型|执行器|executors?\b)/i
+export function updateGrant(db,event) {
+  if (event?.type!=='user/message' || event.data.source?.kind!=='user') return
+  const text=wording(event)
+  if (/^(?:请)?(?:撤销|收回|取消|停止).{0,10}(?:授权|自动创建|自主创建)/.test(text)) {
+    if (db.team()?.max) db.saveTeam({...db.team(),max:null})
+    return
+  }
+  const m=text.match(/^(?:请|我)?(?:本会话|本次会话|当前会话)(?:中)?[ ,]*(?:授权|允许)(?:你|Planner)?(?:按需|自行|自主){1,2}(?:创建|扩展|添加)(?:执行者)?[ ,]*(?:总数|总共)?(?:最多|上限为?)\s*([一二三四五六七八九十两]{1,2}|\d{1,2})\s*(?:个|名|位)?(?:执行者)?[。.!！]?$/i)
+  if (m && number(m[1])>0 && number(m[1])<=MAX_TEAM) db.saveTeam({...db.team(),max:number(m[1])})
+}
+export function authorize(session, db, entries) {
   if (!Array.isArray(entries) || !entries.length) throw invalid('Specify executors.')
   let event
   for (let i=session.seq-1; i>=0; i--) {
@@ -48,19 +61,19 @@ export function authorize(session, db, entries, group) {
     if (e?.type==='user/message' && e.data.source?.kind==='user') { event=e; break }
   }
   const saved=db.team() ?? {}
-  const deny=()=>{throw invalid('No clear current user authorization. Ask the user to explicitly create N executors or use the executor menu.')}
-  if (!event || saved.grantSeq === event.seq) return deny()
-  const text=event.data.content.filter(b=>b.type==='text').map(b=>b.text).join(' ').normalize('NFKC').trim()
-  // Fail closed on negative/quoted/hypothetical instructions. Never infer a grant from assistant or tool text.
-  if (/[?？`]|不要|禁止|不许|别开|不创建|无需|不用|暂不|假如|例如|如果|是否|讨论|解释|示例|\b(?:not|don't|never|example|if|avoid)\b/i.test(text)) return deny()
-  const matches=[...text.matchAll(/(?:创建|新建|开设|开|增加|添加|加|安排|建立|设立|create|add|start)\s*(?:总共|共|一个由)?\s*([一二三四五六七八九十两]{1,2}|[0-9]{1,2})\s*(?:个|名|位)?\s*(?:[a-zA-Z0-9_.-]+\s*){0,2}?(?:执行者|执行模型|执行器|exec(?:utor)?s?\b|sol\b|astra\b)/gi)]
-  const named=entries.every(e=>typeof e?.name==='string' && e.name.length>=2 && text.toLowerCase().includes(norm(e.name)))
-  const bound=text.match(/(?:最多|上限|up to)\s*([一二三四五六七八九十两]{1,2}|[0-9]{1,2})\s*(?:个|名|位)?\s*(?:执行者|执行器|executors?)/i)
-  if (bound && /自行创建|自己安排|自主创建|自主扩展|as needed/i.test(text)) {
-    const max=number(bound[1])
-    if (roster(db).length+entries.length-(group && !saved.members && !db.childSessionId()?1:0)>max) return deny()
-  } else if (matches.length ? matches.length!==1 || number(matches[0][1])!==entries.length
-    : !(named && /(?:创建|新建|增加|添加|开设|安排|create|add).{0,16}(?:执行者|执行器|executors?)/i.test(text))) return deny()
-  if (group && /新增|再加|额外|增加|添加|\badd\b/i.test(text)) return deny()
-  return event.seq
+  const deny=()=>{throw invalid('Ask for an explicit request such as 创建两个执行者 Red 和 Blue, or use the executor menu.')}
+  if (!event) return deny()
+  const text=wording(event), match=text.match(imperative)
+  if (blocked.test(text)) return deny()
+  if (!match) {
+    if (!saved.max || roster(db).length+entries.length>saved.max || entries.some(e=>e.model)) return deny()
+    return {seq:event.seq,group:false,wording:''}
+  }
+  if (saved.grantSeq===event.seq) return deny()
+  const group=!/增加|新增|添加|加|再|额外|\badd\b/i.test(match[0])
+  const names=entries.every(e=>typeof e?.name==='string' && text.slice(match[0].length).toLowerCase().includes(norm(e.name)))
+  if (match[2] ? number(match[2])!==entries.length : !names) return deny()
+  if (!names && /名字|名叫|命名|分别叫|指定|分别是|named|called/i.test(text)) return deny()
+  if (group && /总共|总数|共计|in total/i.test(text) && (db.childSessionId() || saved.members)) return deny()
+  return {seq:event.seq,group,wording:text}
 }

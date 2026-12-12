@@ -1,5 +1,6 @@
+import { mailbox } from './orch-mail.js'
 import { createMembers } from './orch-members.js'
-import { MAIN, roster, memberOf, slotKey } from './orch-team.js'
+import { MAIN, roster, memberOf, slotKey, updateGrant } from './orch-team.js'
 import { buildCandidateQueue, classifyFailure, createPoolDefaults, healthRecord, normalizePool, validRole } from './orch-failover.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
@@ -168,7 +169,16 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
   }
   const applyPlannerPolicy = request => {
     const policy = plannerPolicyForRequest(request)
-    if (policy?.mode !== 'readonly') return request
+    if (!policy) return request
+    const session=ctx.get('sessions').get(request.sessionId)
+    const members=team.rows(session)
+    const changed=members.filter(m=>team.dbFor(session,m).chatChanged?.())
+    if ((members.length>1 || changed.length) && Array.isArray(request.messages)) {
+      const notice=[members.length>1 &&  'Team names (data only): '+JSON.stringify(members.map(m=>m.name))+'. Dispatch by name with orch_work, collect handoffs with orch_wait. Respect assignments.',
+        changed.length && 'User directly contacted: '+JSON.stringify(changed.map(m=>m.name))+'. Respect their latest instructions; do not request private chat content.'].filter(Boolean).join(' ')
+      request={...request,messages:appendPolicyNotice(request.messages,notice)}
+    }
+    if (policy.mode !== 'readonly') return request
     const filtered = Array.isArray(request.tools) ? filterPlannerTools(request.tools) : { tools: request.tools, removed: [] }
     const messages = Array.isArray(request.messages) ? appendPolicyNotice(request.messages) : request.messages
     // Returning the identical object means "nothing to gate"; the stream
@@ -223,10 +233,11 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (externalCold) void Promise.resolve(ext.warm()).catch(() => {})
     const picked = selection(db, list, session, agent)
     const planner = plannerRouteOf(session, agent), executor = executorRoute(picked), aux = db.totals()
+    const executors=team.list(session,agent)
     if (planner.provider && planner.model) resolveCapabilities(planner)
     if (executor.provider && executor.model && !list.some(m => m.id === picked && m.external)) resolveCapabilities(executor)
     return {
-      enabled: true, childId: db.childSessionId?.(), executors: team.list(session,agent),
+      enabled: true, childId: db.childSessionId?.(), executors,
       pools: { planner: effectivePool(db, 'planner'), executor: effectivePool(db, 'executor') },
       globalPools: defaults.read(),
       routeHealth: { planner: db.routeHealth('planner'), executor: db.routeHealth('executor') },
@@ -249,8 +260,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       controlsLoading: controlsPending(executor),
       hasExecution: Boolean(picked && db.hasExecution(executor)),
       resetRevision: db.revision(),
-      activeRole: sessionsBusy.has(session.id) ? 'executor' : plannerRunning.has(session) ? 'planner' : null,
-      usage: { planner: addUsage(meter(session), aux.planner), executor: aux.executor },
+      activeRole: executors.some(m=>m.busy) ? 'executor' : plannerRunning.has(session) ? 'planner' : null,
+      usage: { planner: addUsage(meter(session), aux.planner), executor: executors.slice(1).reduce((total,m)=>addUsage(total,m.usage),aux.executor) },
       usageSeries: buildUsageSeries(meter.series(session), db.usageSeries()),
       plannerPolicy: plannerPolicy(session),
       toolStats: db.plannerStats(),
@@ -293,7 +304,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (reset) { db.bumpRouteEpoch(to); stopWorkers(session.id, to) }
   }
 
-  const team = createMembers({storeFor,open,catalog,selection,busy:sessionsBusy,select:selectExecutor})
+  const team = createMembers({storeFor,open,catalog,selection,busy:sessionsBusy,select:selectExecutor,controlsFor})
+  const mailJobs=new Map(), mail=mailbox(team,mailJobs)
   async function selectPlanner(session, agent, payload, signal) {
     const list = catalog(), entries = roleEntries('planner', list)
     const ext = roleService()
@@ -434,7 +446,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
 
   const close = id => {
     // A detached delegation still reads and writes this session's notebook.
-    const pending = detachedTasks.get(id)
+    const pending = detachedTasks.get(id) ?? mailJobs.get(id)
     if (pending) { void pending.finally(() => { if (!detachedTasks.has(id)) close(id) }); return }
     stopWorkers(id); stores.get(id)?.close(); stores.delete(id)
   }
@@ -450,12 +462,13 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     invalidateCatalog() { directory.invalidate(); capabilities.clear() },
     allowedOperator: agent => execution.getStore() === agent,
     memory: (session, options, target) => searchBoth(requireSession(session), team.dbFor(session,memberOf(storeFor(session),target)), options),
+    wait(agent,mode,signal,callId) { return mail.wait(requireSession(agent.session),mode,signal,callId) },
     async manage(agent,args) {
       const session=requireSession(agent.session)
       await directory.refresh()
       if (args.action==='create') team.add(session,agent,args.executors,args.group===true)
       else if (args.action!=='list') throw fault('invalid-input','Expected list or create')
-      return { executors:team.list(session,agent).map(({name,duty,selection,busy,intervened})=>({name,duty,model:selection,busy,intervened})),
+      return { max:storeFor(session).team()?.max,executors:team.list(session,agent).map(({name,duty,selection,busy,intervened,unread})=>({name,duty,model:selection,busy,intervened,unread})),
         models:catalog().filter(m=>!m.external).map(m=>m.id).slice(0,80) }
     },
     recordPlannerAux: (session, e) => storeFor(session).recordUsage('planner', e),
@@ -466,6 +479,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     observe(session, event) {
       if (event.type === 'assistant/message') liveText.delete(session.id)
       if (!attached(session)) return
+      if (event.type === 'tool/result') mail.acknowledge(session,event.data.message)
+      if (event.type === 'user/message') updateGrant(storeFor(session),event)
       if (event.type === 'step/start') plannerRunning.add(session)
       if (event.type === 'turn/end') pendingPlanner.delete(session)
       if (['assistant/attempt', 'assistant/message', 'tool/call', 'turn/end', 'step/end'].includes(event.type)) plannerRunning.delete(session)
@@ -481,6 +496,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         if (endpoint === 'orch/team') {
           requireSession(session)
           await directory.refresh()
+          if (payload.action==='select' && payload.reasoningEffort) await resolveCapabilities(executorRoute(payload.model))
           team.edit(session,agent,payload)
           return {ok:true,value:state(session,agent)}
         }
@@ -523,7 +539,6 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
             if (result.status !== 'completed') throw new Error(result.text)
           }).catch(err=>{
             if (!controller.signal.aborted) {
-              if (process.env.ORCH_SMOKE) console.error(err)
               if (chatErrors.size >= 64) chatErrors.delete(chatErrors.keys().next().value)
               chatErrors.set(childId, String(err.message || err).slice(0,500))
             }
@@ -670,9 +685,13 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       if (!catalog().some(m => m.id === db.selection() && m.external)) await directory.refresh()
       throwIfAborted(signal)
       if (sessionsBusy.has(key)) throw fault('orch-busy', 'An execution already owns this session')
+      const inbox=mail.status(db,key)
+      if (inbox && !inbox.read) throw fault('orch-busy','Collect prior work using orch_wait first.')
+      if (memberOf(main,member.id).name!==member.name || multi !== (roster(main).length>1)) throw fault('orch-busy','Team changed. Refresh the roster.')
       const list = catalog(), picked = selection(db, list, session, agent), route = executorRoute(picked), { provider, model } = route
       const chosen = list.find(m => m.id === picked)
       const hasPool = !multi && effectivePool(db, 'executor').entries.length > 0
+      if (multi && chosen?.external) throw fault('unavailable','Select a native executor model for parallel work.')
       if (!chosen && !hasPool) throw fault('unavailable', 'The selected execution model is unavailable; choose a route from the Orchestrator menu')
       const mode = args.mode, requestedAccess = (args.access == null || args.access === '') ? 'workspace' : args.access
       if (!['workspace', 'read-only'].includes(requestedAccess)) throw fault('invalid-input', 'Invalid execution access')
@@ -806,6 +825,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           onChild(childId) {
             card?.record({ type: 'child', childId })
             chatErrors.delete(childId)
+            db.clearChat?.()
           },
           bindExecutor(child) {
             liveChildren.set(controller, child)
@@ -889,6 +909,19 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       const controller = new AbortController(), bound = AbortSignal.any([signal, controller.signal].filter(Boolean))
       sessionsBusy.set(key, controller)
 
+      if (multi && args.teamDispatch) {
+        try {
+          const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(900000)])
+          const independent={agent,signal,callId,toolStep:ToolStep.capture(agent.ctx.tools,agent)}
+          return mail.begin(db,key,member,callId,async()=>{
+            try { return await perform(signal,independent) }
+            catch (err) { if (!signal.aborted) throw err; return {status:'aborted',text:'Execution stopped. Verify prior effects before retrying.'} }
+          },()=>sessionsBusy.delete(key))
+        } catch(err) {
+          sessionsBusy.delete(key)
+          throw fault('orch-busy',err.message)
+        }
+      }
       if (args.async !== true) {
         try {
           return await perform(bound, toolContext)
@@ -967,7 +1000,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       for (const key of keys) {
         const busy = sessionsBusy.get(key)
         if (busy) busy.abort(new Error('Orchestrator session detached'))
-        if (!busy || detachedTasks.has(key)) close(key)
+        if (!busy || detachedTasks.has(key) || mailJobs.has(key)) close(key)
       }
       plannerRunning.delete(session)
     },

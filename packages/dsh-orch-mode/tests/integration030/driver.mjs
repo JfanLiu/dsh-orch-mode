@@ -15,6 +15,8 @@ class Mock extends LlmAdapter {
   executorCalls = 0
   child = null
   failures = []
+  started = Promise.withResolvers()
+  kids = new Map()
   async listModels() { return Promise.all([model, 'planner-b', 'executor-b'].map(id => this.resolveModel(provider, id))) }
   async resolveModel(_, id) { return { provider, id, name: id, context: { contextWindow: id === 'executor-b' ? 65536 : 262144 }, defaultMaxTokens: 4096 } }
   async select(role, target) {
@@ -32,6 +34,11 @@ class Mock extends LlmAdapter {
       assert.ok(tools.includes('orch_work') && tools.includes('context'), 'missing planner tools')
       assert.equal(tools.includes('bash') || tools.includes('pwsh'), n >= 2, 'unexpected shell exposure for planner policy')
       assert.ok(!asText(req).includes(secret), 'the planner received raw shell evidence')
+      if (n===6) return call('red-job','orch_work',{executor:'Red',instruction:'RED_CHECK'})
+      if (n===7) { assert.ok(last.includes('running'),last); return call('blue-job','orch_work',{executor:'Blue',instruction:'BLUE_CHECK'}) }
+      if (n===8) { assert.ok(last.includes('running'),last); return call('wait-any','orch_wait',{mode:'any'}) }
+      if (n===9) { assert.ok(last.includes('BLUE_DONE') && last.includes('Red'),last); return call('wait-all','orch_wait',{mode:'all'}) }
+      if (n===10) { assert.ok(last.includes('aborted') && !last.includes('BLUE_DONE'),last); return say('PARALLEL_OK') }
       if (n === 4) return call('create','orch_manage',{action:'create',executors:[{name:'Red'},{name:'Blue'}]})
       if (n === 5) {
         assert.ok(last.includes('Red') && last.includes('Blue'),last)
@@ -42,6 +49,7 @@ class Mock extends LlmAdapter {
       assert.ok(last.includes(`HANDOFF_${(n + 1) / 2}`), `missing handoff: ${last}`)
       return say(`CHECKED_${n}`)
     }
+    if(this.kids.has(req.sessionId)) return say('BLUE_DONE')
     const n = this.executorCalls++
     console.log('executor', n, req.sessionId, tools.join(' '))
     assert.ok(req.sessionId && !req.sessionId.startsWith('orchestrator:executor:'), 'legacy executor')
@@ -79,7 +87,21 @@ class Mock extends LlmAdapter {
       if (!req.purpose) {
         const planner = req.sessionId === parent
         const n = planner ? this.plannerCalls : this.executorCalls
-        const expected = planner ? (n === 1 ? 'planner-b' : model) : (n === 1 ? 'executor-b' : model)
+        if (planner && n===9) {
+          const stopped=await this.host.rpc('orch/chat',{sessionId:parent,childId:this.red,action:'stop'})
+          assert.ok(stopped.ok,JSON.stringify(stopped.error))
+        }
+        const red=asText(req).includes('RED_CHECK')
+        if (!planner && n>=5) {
+          assert.ok(!asText(req).includes('DIRECT_SECRET') && !asText(req).includes('HANDOFF_1'))
+          assert.ok(!req.tools.some(t=>t.name.startsWith('orch_')))
+          this.kids.set(req.sessionId,red?'Red':'Blue')
+          if (red) this.red=req.sessionId
+          if(this.kids.size===2)this.started.resolve()
+          await this.started.promise
+          if (red) { if(!req.signal.aborted)await new Promise(r=>req.signal.addEventListener('abort',r,{once:true}));return }
+        }
+        const expected = !planner && n>=5 ? 'executor-b' : planner ? (n === 1 ? 'planner-b' : model) : (n === 1 ? 'executor-b' : model)
         assert.equal(req.model, expected)
         assert.equal(this.ctx.sessions.get(req.sessionId).requestHeader().config.model, expected)
         if (!planner && n === 0) {
@@ -166,6 +188,14 @@ async function run(ctx, adapter) {
   assert.equal((await rpc('rename',{executor:'Blue',name:'Red'})).ok,false)
   assert.equal((await rpc('remove',{executor:'main'})).ok,false)
   console.log('ORCH_ROSTER_OK')
+  agent.followup(createUserMessage({content:[say('请并行验证两个会话')],source:{kind:'user'}}))
+  await agent.whenIdle()
+  if (adapter.failures.length) throw adapter.failures[0]
+  assert.equal(adapter.kids.size,2);assert.equal(adapter.plannerCalls,11)
+  const redCard=await adapter.host.rpc('orch/activity',{sessionId:parent,callId:'red-job',summary:true})
+  assert.equal(redCard.value.events.at(-1).executorName,'Red')
+  assert.equal(redCard.value.events.at(-1).childId,adapter.red)
+  console.log('ORCH_PARALLEL_STOP_OK')
   await ctx.sessions.flush(agent.session)
   console.log('ORCH_NATIVE_TWO_TURNS_OK')
 }

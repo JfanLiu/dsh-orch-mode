@@ -202,6 +202,8 @@ export function openOrchStore(root, sessionId) {
     saveTeam: value => save('executor-roster', value),
     activityOwner: call => read('activity-owner:' + call),
     indexActivity: (call, slot) => save('activity-owner:' + call,slot),
+    receipt: () => read('team-receipt'),
+    saveReceipt: value => save('team-receipt', value),
     markChat: () => save('direct-turn',true),
     chatChanged: () => !!read('direct-turn'),
     clearChat: () => remove.run('direct-turn'),
