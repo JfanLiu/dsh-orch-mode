@@ -5,6 +5,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { registerContextTool } from './orch-context.js'
 import { buildWindowsPwshCommand, detectWindowsRuntime } from './orch-exec-tools.js'
 import { scrub } from './orch-store.js'
+import { registerExecutorSkill } from './orch-skills.js'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { runWithSpeedMode } from './orch-speed.js'
 
@@ -60,7 +61,7 @@ export async function runNativeExecutor(request) {
   const prior = store.getChild(), id = prior || randomUUID()
   const selection = {provider, model, ...(reasoningEffort ? {reasoningEffort} : {})}
   const refs = [], pending = new Map()
-  let handle, iterations = 0, toolCalls = 0, answer = '', reason, limited = false
+  let handle, unbind, iterations = 0, toolCalls = 0, answer = '', reason, limited = false
   const stop = () => handle?.agent.cancel({kind:'user'})
   const setup = async (scope, child) => {
     if (child.session.header.parentSession !== parent.id) throw new Error('Executor session parent mismatch')
@@ -68,20 +69,23 @@ export async function runNativeExecutor(request) {
     const shell = shellFor(request)
     if (shell) scope.tools.register(shell)
     registerContextTool(scope,host,'executor')
+    const skill = registerExecutorSkill(scope, request)
     scope.systemPrompt.section({ name:'orch-executor', order:640, text:rolePrompt, interpolate:false })
     scope.tools.guard(exec => {
       if (exec.agent !== child) return
-      if (signal.aborted || limited || ![shell?.name, 'context'].includes(exec.name)) return 'Outside this executor session.'
+      if (signal.aborted || limited || ![shell?.name, 'context', skill?.name].includes(exec.name)) return 'Outside this executor session.'
     })
     scope.on('session/event', (session, event) => {
       if (session.id !== id) return
       const d = event.data
+      if (event.type === 'request/header') request.onExecutorHeader?.(d.header?.config)
       if (event.type === 'assistant/message') {
         iterations++
         answer = d.interrupted ? '' : text(d.message)
-        if (d.usage) store.record({type:'usage', requestId:`${id}:${event.seq}`, operation:'model', usage:d.usage})
+        store.record({type:'usage', requestId:`${id}:${event.seq}`, operation:'model', usage:d.usage})
         const meter = host.context.scope(id,'executor').meter
-        if (meter) store.record({type:'meter',contextTokens:meter.used, contextWindow:meter.window})
+        const input = d.usage?.inputTokens + (d.usage?.cacheReadTokens ?? 0) + (d.usage?.cacheWriteTokens ?? 0)
+        if (meter) store.record({type:'meter',contextTokens:input > 0 ? input : meter.used, contextWindow:meter.window})
       } else if (event.type === 'tool/call') {
         let args
         try { args = JSON.parse(d.arguments) } catch { args = {} }
@@ -115,6 +119,7 @@ export async function runNativeExecutor(request) {
     signal.throwIfAborted()
     const child = handle.agent
     child.model.select(selection)
+    unbind = request.bindExecutor?.(child)
     const delta = request.context(store.getHuman?.() ?? -1)
     const message = [delta.text && `New user wording:\n${delta.text}`, `Planner:\n${request.instruction}`].filter(Boolean).join('\n\n')
     await runWithSpeedMode(selection, request.speedMode, async () => {
@@ -133,6 +138,8 @@ export async function runNativeExecutor(request) {
     return result
   } finally {
     signal.removeEventListener('abort',stop)
-    try { await handle?.dispose() } finally { host.executorSessions.delete(id) }
+    try { unbind?.() } finally {
+      try { await handle?.dispose() } finally { host.executorSessions.delete(id) }
+    }
   }
 }

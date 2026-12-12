@@ -14,7 +14,7 @@ const substantive = chunk => chunk?.type === 'tool-call-delta'
 export function createPlannerPool(ctx, host) {
   const internal = new AsyncLocalStorage()
   const service = name => ctx.get?.(name) ?? ctx[name]
-  async function* candidateStream(candidate, request, context) {
+  async function* candidateStream(candidate, request, context, project) {
     const route = executorRoute(candidate.id)
     const entry = context.catalog.find(m => m.id === candidate.id)
     if (!entry || !route.provider || !route.model || (entry.external && !(entry.roles ?? []).includes('planner'))) {
@@ -24,7 +24,7 @@ export function createPlannerPool(ctx, host) {
     if (entry.external) {
       const planner = host.externalPlannerService()
       if (!planner?.streamCandidate) throw Object.assign(new Error('External planner pool streaming unavailable'), { code: 'UNAVAILABLE' })
-      yield* planner.streamCandidate(request.sessionId, { ...route, reasoningEffort: candidate.reasoningEffort }, marked)
+      yield* project({ ...marked, ...route }, options => planner.streamCandidate(request.sessionId, { ...route, reasoningEffort: candidate.reasoningEffort }, options))
       return
     }
     // ALS must encompass iteration, not merely creation of the async generator.
@@ -34,7 +34,7 @@ export function createPlannerPool(ctx, host) {
     const iterator = await internal.run(true, async () => {
       const llm = service('llm')
       const prepared = await llm.prepareCall({ ...route, ...(candidate.reasoningEffort ? { reasoningEffort: candidate.reasoningEffort } : {}) }, request.signal)
-      return withSpeedModeIterable(route, speedMode, () => prepared.stream({ ...marked, ...prepared.config, __orchPlannerManaged: true }))[Symbol.asyncIterator]()
+      return withSpeedModeIterable(route, speedMode, () => project({ ...marked, ...route, ...prepared.config, __orchPlannerManaged: true }, options => prepared.stream(options)))[Symbol.asyncIterator]()
     })
     try {
       while (true) {
@@ -44,7 +44,7 @@ export function createPlannerPool(ctx, host) {
       }
     } finally { await internal.run(true, () => iterator.return?.()) }
   }
-  async function* run(request, context) {
+  async function* run(request, context, project) {
     context.catalog = await host.plannerCatalog()
     const { db, session, agent, activeId, pool } = context
     const queue = buildCandidateQueue({ activeId, pool, healthMap: db.routeHealth('planner') })
@@ -80,7 +80,7 @@ export function createPlannerPool(ctx, host) {
         return true
       }
       try {
-        for await (const chunk of candidateStream(candidate, request, context)) {
+        for await (const chunk of candidateStream(candidate, request, context, project)) {
           throwIfAborted(request.signal)
           if (chunk.type === 'usage') usage = chunk.usage
           const badFinish = chunk.type === 'finish' && (chunk.reason?.kind === 'error' || chunk.reason?.failure)
@@ -138,14 +138,14 @@ export function createPlannerPool(ctx, host) {
     } finally { await internal.run(true, () => iterator.return?.()) }
   }
 
-  return (request, next) => {
+  return (request, next, project = (target, send) => send(target)) => {
     if (internal.getStore() || request?.__orchPlannerManaged) return next()
     const gated = host.applyPlannerPolicy?.(request)
     const target = gated && gated !== request ? gated : request
     const context = host.plannerContext(target)
-    if (context) return run(target, context)
+    if (context) return run(target, context, project)
     const singleSpeed = host.plannerSpeedMode?.(target)
-    const dispatch = target === request ? next : () => reissue(target, next)
+    const dispatch = () => project(target, options => options === request ? next() : reissue(options, next))
     return singleSpeed?.speedMode
       ? withSpeedModeIterable(singleSpeed.route, singleSpeed.speedMode, dispatch)
       : dispatch()

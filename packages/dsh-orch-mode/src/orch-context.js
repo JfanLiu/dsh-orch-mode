@@ -2,24 +2,25 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, closeSync, openSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { CONTEXT_WINDOW_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 // No mutable transcript. Store only a bounded clipping instruction and/or a note
 // against an opaque identity. The DSH session (or executor replay) owns the bytes.
 const digest = value => createHash('sha256').update(value).digest('hex')
 const positive = n => Number.isSafeInteger(n) && n > 0
-const actions = ['inspect', 'drop', 'shorten', 'summary', 'restore']
+const actions = ['inspect', 'read', 'drop', 'shorten', 'summary', 'restore']
 const pageSize = 24
 function definition(execute) {
   return defineTool({
     name: 'context',
-    description: 'Manage this role’s request view, not the original transcript. Inspect completed tool results; drop their payloads, shorten text, attach a stage summary, or restore. Earlier changes may invalidate prefix cache. Pressure may still offload large results.',
+    description: 'Manage this role’s request view, not the original transcript. Inspect completed tool results. Read one original text page by id even when offloaded; use offset and chars (max 2048). Drop, shorten or summarize obsolete outputs sparingly: early edits break prefix cache. Restore clears edits but does NOT pin the result; use read under pressure.',
     parameters: {
       action: { type: 'string', enum: actions, required: true },
       ids: { type: 'array', items: { type: 'string' }, description: '1–24 result IDs from inspect. Summary: one (default latest). Restore without IDs resets all edits.' },
       chars: { type: 'integer', description: 'Shorten: keep 64–8192 text characters across head and tail (default 512).' },
       summary: { type: 'string', description: 'Summary: stage note, up to 1600 characters, replaces the previous note on that result.' },
-      offset: { type: 'integer', description: 'Inspect newest first, starting at this offset.' },
+      offset: { type: 'integer', description: 'Inspect: result offset, newest first. Read: character offset in original text.' },
     },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_, result) => [{ type: 'text', text: JSON.stringify(result) }] },
     isConcurrencySafe: () => false,
@@ -57,7 +58,18 @@ function completed(messages, scope, identities) {
   return rows
 }
 
-const tokens = value => Math.ceil(Buffer.byteLength(JSON.stringify(value) ?? '') / 3)
+// A byte/3 heuristic badly underprices random identifiers, encoded binary and
+// minified numeric traces. Price dense runs separately, without counting normal
+// repeated words as binary. This is a guard, not a provider tokenizer.
+function tokens(value) {
+  const data = JSON.stringify(value) ?? ''
+  let cost = Buffer.byteLength(data) / 3
+  for (const [run] of data.matchAll(/[A-Za-z0-9+/_=-]{96,}/g)) {
+    const diversity = new Set(run.slice(0, 256)).size
+    if (diversity >= 14) cost += run.length * (diversity >= 32 ? 0.54 : 0.29)
+  }
+  return Math.ceil(cost)
+}
 const size = message => 8 + (Array.isArray(message.content)
   ? message.content.reduce((n, block) => n + (block.type === 'image' ? 1600 : tokens(block)), 0)
   : tokens(message.content))
@@ -67,7 +79,7 @@ function clip(row, chars, note, auto = false) {
   let content = original.content
   if (chars != null) {
     const raw = content.filter(b => b.type === 'text').map(b => b.text).join('\n')
-    const marker = `[context ${row.id} ${auto ? 'offloaded' : chars ? 'shortened' : 'dropped'}; restore by id]`
+    const marker = `[context ${row.id} ${auto ? 'offloaded' : chars ? 'shortened' : 'dropped'}; use context read by id]`
     if (!chars) content = [text(marker)]
     else if (raw.length > chars || content.some(b => b.type !== 'text')) {
       const half = Math.floor(chars / 2)
@@ -82,10 +94,11 @@ function clip(row, chars, note, auto = false) {
 function createScope(key, db) {
   const edits = new Map(db.prepare('SELECT id, chars, note FROM edits WHERE scope=?').all(key).map(e => [e.id, e]))
   const stamps = new Map(), identities = new WeakMap()
-  let catalog = new Map(), meter = null, cache = null
+  let catalog = new Map(), originals = new Map(), meter = null, cache = null
+  let anchor, pending, routeKey
   function execute(args) {
     const fail = error => ({ ok: false, error })
-    if (!actions.includes(args?.action)) return fail('Expected inspect, drop, shorten, summary or restore.')
+    if (!actions.includes(args?.action)) return fail('Expected inspect, read, drop, shorten, summary or restore.')
     const { action } = args
     if (action === 'inspect') {
       const offset = args.offset ?? 0
@@ -99,6 +112,18 @@ function createScope(key, db) {
     if (action === 'summary' && ids == null) ids = [[...catalog.keys()].at(-1)]
     if (!reset && (!Array.isArray(ids) || !ids.length || ids.length > pageSize || ids.some(id => !catalog.has(id)))) {
       return fail('Use 1–24 completed tool result IDs from context inspect in this session and role.')
+    }
+    if (action === 'read') {
+      const offset = args.offset ?? 0, count = args.chars ?? 512
+      if (ids.length !== 1 || !Number.isSafeInteger(offset) || offset < 0 || !positive(count) || count > 2048) {
+        return fail('Read one id, offset >= 0 and chars 1–2048.')
+      }
+      const source = originals.get(ids[0]).content.filter(b => b.type === 'text').map(b => b.text).join('\n')
+      if (offset > source.length) return fail('Offset beyond original text.')
+      let end = Math.min(source.length, offset + count)
+      if (end < source.length && /[\uD800-\uDBFF]/.test(source[end - 1])) end++
+      return { ok: true, id: ids[0], offset, length: source.length, text: source.slice(offset, end).toWellFormed(),
+        ...(end < source.length ? { nextOffset: end } : {}) }
     }
     const chars = args.chars ?? 512
     if (action === 'shorten' && (!Number.isSafeInteger(chars) || chars < 64 || chars > 8192)) return fail('Expected chars between 64 and 8192.')
@@ -126,10 +151,17 @@ function createScope(key, db) {
       if (edit) edits.set(id, edit)
       else edits.delete(id)
     }
-    return { ok: true, action, count: changes.size, applies: 'next request' }
+    return { ok: true, action, count: changes.size, applies: 'next request',
+      ...(action === 'restore' ? { notice: 'Edits cleared. Pressure can still hide the original. Use context read for a page.' } : {}) }
   }
 
-  function project(messages, { contextWindow, maxTokens, tools, system } = {}) {
+  function project(messages, { contextWindow, maxTokens, tools, system, provider, model } = {}) {
+    const route = digest(JSON.stringify([provider, model, tools, system]))
+    if (routeKey !== route) {
+      routeKey = route
+      anchor = pending = undefined
+      cache = null
+    }
     const rows = completed(messages, key, identities)
     const view = messages.slice()
     const window = positive(contextWindow) ? contextWindow : null
@@ -145,9 +177,16 @@ function createScope(key, db) {
         mode: edit?.chars == null ? 'original' : edit.chars ? 'shortened' : 'dropped', summary: Boolean(row.note) })
     }
     catalog = index
+    originals = new Map(rows.map(row => [row.id, row.original]))
     // Soft estimate only: usage/cache belongs to the previous call. Reserve space
     // for a short meter line; never claim that protected content will always fit.
-    let used = tokens(tools) + tokens(system) + view.reduce((sum, m) => sum + size(m), 0)
+    // Subtract only a bounded bias from a matching request base; never scale
+    // new content by the prior compression ratio. Treat changed tools separately.
+    const base = tokens(tools) + tokens(system)
+    const fixed = base + view.reduce((n, m) => n + (m.role === 'tool' ? 0 : size(m)), 0)
+    const first = digest(JSON.stringify(messages[0] ?? null))
+    const adjustment = anchor?.first === first && fixed >= anchor.fixed ? anchor.adjustment : 0
+    let used = base + view.reduce((sum, m) => sum + size(m), 0) + adjustment
     const last = rows.at(-1)
     const showMeter = last?.index === messages.length - 1
     for (const [id, stamp] of stamps) {
@@ -155,11 +194,22 @@ function createScope(key, db) {
       else if (!showMeter || id !== last.id) used += tokens(text(stamp))
     }
     let offloaded = 0
-    for (const row of rows) {
+    const handoff = rows.findLast(r => r.tool === 'orch_work')
+    const protectedResult = row => row === handoff || row === last && (row.tool === 'context' || row.original.isError)
+    // Avoid sacrificing a fresh decision or a requested page for an older log.
+    // Small protected results remain even when the non-editable prefix alone
+    // overflows: the caller must compact or stop instead of hiding the answer.
+    const candidates = used + 64 > budget ? [...rows.filter(r => !protectedResult(r)), ...rows.filter(protectedResult)] : []
+    const recent = new Set(rows.slice(-3))
+    for (const row of candidates) {
       if (used + (showMeter ? 64 : 0) <= budget) break
       const entry = index.get(row.id)
       if (entry.visible < 128 || entry.mode === 'dropped') continue
-      let smaller = clip(row, 0, row.note, true)
+      if (protectedResult(row) && entry.visible <= 1024) continue
+      // Keep small head/tail excerpts for recent results (tickets and exit
+      // status), even when that entails trimming a second oversized log.
+      const keep = protectedResult(row) ? 768 : recent.has(row) ? 96 : 0
+      let smaller = clip(row, Math.min(keep, edits.get(row.id)?.chars ?? keep), row.note, true)
       // Preserve a useful excerpt of a single oversized fresh tool return when possible.
       if (row === last && entry.mode === 'original') {
         const room = budget - (used - entry.visible) - size(smaller) - 64
@@ -176,6 +226,16 @@ function createScope(key, db) {
       entry.mode = 'offloaded'
       offloaded++
     }
+    // Exhaust the optional previews before asking DSH for overflow recovery.
+    for (const row of recent) {
+      if (used + (showMeter ? 64 : 0) <= budget) break
+      const entry = index.get(row.id)
+      if (entry.mode !== 'offloaded' || protectedResult(row)) continue
+      const marker = clip(row, 0, row.note, true)
+      used -= entry.visible - size(marker)
+      entry.visible = size(marker)
+      view[row.index] = marker
+    }
     if (showMeter) {
       const stamp = `[ctx ~${used}/${window ?? '?'} tok; free ~${window ? Math.max(0, budget - used - 64) : '?'}; prior cache ${cache ?? '?'}; offloaded ${offloaded}]`
       stamps.set(last.id, stamp)
@@ -189,15 +249,20 @@ function createScope(key, db) {
       const message = view[row.index]
       view[row.index] = { ...message, content: [...message.content, text(stamp)] }
     }
-    meter = { estimated: true, used, window, reserve, available: window ? Math.max(0, budget - used) : null,
+    pending = { fixed, first, raw: used - adjustment }
+    meter = { estimated: true, used, window, reserve, adjustment, available: window ? Math.max(0, budget - used) : null,
       cache, offloaded, overBudget: used > budget }
     return view.some((m, i) => m !== messages[i]) ? view : messages
   }
   return { schema: contextSchema, project, execute, get meter() { return meter },
     usage(sample) {
       const { inputTokens, cacheReadTokens, cacheWriteTokens = 0 } = sample ?? {}
-      const total = inputTokens + cacheReadTokens + cacheWriteTokens
-      cache = positive(total) ? `${Math.round(100 * cacheReadTokens / total)}%` : null
+      const total = inputTokens + (cacheReadTokens ?? 0) + cacheWriteTokens
+      if (pending && positive(total)) {
+        const { fixed, first, raw } = pending
+        anchor = { fixed, first, adjustment: Math.max(-Math.floor(fixed * 0.25), total - raw) }
+      }
+      cache = positive(total) && cacheReadTokens != null ? `${Math.round(100 * cacheReadTokens / total)}%` : null
     } }
 }
 
@@ -241,7 +306,7 @@ export function registerContextTool(ctx, host, role = 'planner') {
 // DSH 0.3 freezes requests and next() takes no replacement. Compose with the
 // existing pool once. Its own policy reissue spreads this request marker; a
 // direct reissue also skips both layers. Never suppress unrelated sessions.
-export function withOrchContext(ctx, host, plannerPool = (_, next) => next()) {
+export function withOrchContext(ctx, host, plannerPool) {
   const projected = Symbol('orch.context')
   return (request, next) => {
     if (request[projected] || request.__orchPlannerManaged) return next()
@@ -249,20 +314,39 @@ export function withOrchContext(ctx, host, plannerPool = (_, next) => next()) {
     const session = (ctx.get?.('sessions') ?? ctx.sessions)?.get(request.sessionId)
     const executor = host.executorSessions?.has(request.sessionId)
     if (!executor && (!session || !host.attached(session) || session.header?.parentSession)) return next()
-    return (async function* () {
-      const llm = ctx.get?.('llm') ?? ctx.llm
-      const mem = host.context.scope(request.sessionId, executor ? 'executor' : 'planner')
+    const llm = ctx.get?.('llm') ?? ctx.llm
+    const mem = host.context.scope(request.sessionId, executor ? 'executor' : 'planner')
+    // Project only after policy filtering and route selection, including failover.
+    async function* dispatch(target, send) {
       const current = session?.requestContext?.()
+      const same = current?.model === target.model && current?.provider === target.provider
       let info
-      if (!current?.contextWindow || current.model !== request.model || current.provider !== request.provider) {
-        try { info = await llm.resolveModelInfo?.(request.provider, request.model, request.signal) }
-        catch { request.signal?.throwIfAborted() }
+      if (!same || !current?.contextWindow) {
+        try { info = await llm.resolveModelInfo?.(target.provider, target.model, target.signal) }
+        catch { target.signal?.throwIfAborted() }
       }
-      const messages = mem.project(request.messages, { ...request, contextWindow: info?.context?.contextWindow ?? current?.contextWindow,
-        maxTokens: request.maxTokens ?? info?.defaultMaxTokens })
-      const target = { ...request, messages, [projected]: true }
-      const forward = messages === request.messages ? next : () => llm.stream(target)
-      for await (const chunk of executor ? forward() : plannerPool(target, forward)) {
+      // Historical native catalogs in pre-upgrade sessions are not user instructions.
+      // Keep them in the durable transcript; only omit the generated catalog from
+      // the on-demand/off view. Native mode keeps the stock tool (no query field).
+      const nativeSkill = target.tools?.find(tool => tool.name === 'skill')
+      const onDemand = nativeSkill?.parameters?.query || nativeSkill?.parameters?.properties?.query
+      const source = !executor && (!nativeSkill || onDemand) && target.messages.some(m => m.source?.kind === 'skill-catalog')
+        ? target.messages.filter(m => m.role !== 'user' || m.source?.kind !== 'skill-catalog') : target.messages
+      const messages = mem.project(source, { ...target,
+        contextWindow: info?.context?.contextWindow ?? (same ? current?.contextWindow : undefined),
+        maxTokens: target.maxTokens ?? info?.defaultMaxTokens })
+      if (mem.meter?.overBudget) {
+        const { used, window, reserve } = mem.meter
+        yield { type: 'finish', reason: { kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE,
+          message: 'Orch: protected context estimate ' + used + ' exceeds input budget ' + (window - reserve) + '; compact or switch to a larger window.' } } }
+        return
+      }
+      yield* send(messages === target.messages ? target : { ...target, messages, [projected]: true })
+    }
+    return (async function* () {
+      const stream = !executor && plannerPool ? plannerPool(request, next, dispatch)
+        : dispatch(request, target => target === request ? next() : llm.stream(target))
+      for await (const chunk of stream) {
         if (chunk.type === 'usage') mem.usage(chunk.usage)
         yield chunk
       }

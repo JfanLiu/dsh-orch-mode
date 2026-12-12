@@ -1,12 +1,17 @@
 # Orch mode for DeepSeek Harness
 
-## 0.2.0-dev.0 · DSH 0.3
+## 0.2.0-dev.2 · DSH 0.3
+
+- Orch 的 `orch-tools.config.skillMode` 默认 `on-demand`，不发布全量目录。两角色均可 `skill({query:'keyword'})` 搜索或 `skill({name:'exact-name'})` 读取。`native` 恢复 Planner 原生目录，`off` 关闭技能工具；不改标准预设。该适配器基于 0.3.0-rc.1 的技能注册方式，升级宿主时应复跑集成测试。
+- 原生模型可在请求运行中切换，不打断当前操作，下一安全步骤（必要时下一次委派）生效。切换后按目标路由重新估算，不继承另一模型的用量校准；不用重新开始记忆。活动卡优先展示供应商实际输入，缓存字段缺失时标注样本覆盖率。
+- 已卸载的工具输出可用 `context({action:'read', ids:['r:…'], offset:0, chars:512})` 读取局部文本，跟随 `nextOffset` 翻页。`restore` 只撤销手动编辑，不强制回填。原始结果仅限当前角色仍在 DSH 请求历史中的记录。
+- 预留输出空间、参考真实输入并单独估算长编码串。只有接近窗口极限才自动削减，优先保留最新交接和读取结果。若仍放不下，则返回 DSH 原生窗口错误供宿主恢复，不丢弃用户消息。估算不等于提供商精确计数。
 
 面向 DSH `>=0.3.0-rc.1 <0.4.0-0`，在 `0.3.0-rc.1`、Node 24.22.3 上验证。使用独立测试 profile 安装本地 tgz，选择 Orchestrator。不要在 0.2.x 上豁免版本检查。以下说明适用于原生 DSH 模型，不包含旧版 ACP 扩展。
 
 - Planner 负责用户意图、决策、验收和最终回复。默认只读；全局或会话设为 Full 后，可在 DSH 本身允许的范围内使用 shell 和编辑工具。
 - `orch_work({instruction: '…'})` 向固定 Executor 发送任务或答复。两者共用原生 Agent Runtime，但各自有独立持久会话。Executor 收到新增用户原文和本次指令，保留自己的工具历史，不接收整份 Planner 记录。切换原生模型仍沿用同一子会话；重置会解绑它，不会抹除本地历史证据。
-- Executor 只用前台 shell 和 `context`。通过当前 DSH 步骤执行，Windows 在允许时选 Git Bash 或 BusyBox，否则用 PowerShell。命令输入输出可能持久保存在本机，请勿在命令中嵌入密钥。
+- Executor 默认可用前台 shell、`context` 和按需 `skill`。通过当前 DSH 步骤执行，Windows 在允许时选 Git Bash 或 BusyBox，否则用 PowerShell。命令输入输出可能持久保存在本机，请勿在命令中嵌入密钥。
 - 执行卡默认显示最近三步，展开可查看历史、命令和输出，成功后自动收拢。Planner 用 `orch_memory` 按需回查证据，不自动接收工具日志。
 - `context` 支持 inspect、shorten、drop、summary、restore，目标仅限本角色已完成的工具返回。改变早期内容可能使前缀缓存失效。上下文水位是估算；临界时缩减工具结果，保留 DSH 原生压缩兜底。原生压缩后已移出请求的记录不保证可通过 restore 复原。
 

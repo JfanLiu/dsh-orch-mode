@@ -1,5 +1,8 @@
 # Assumption Ledger — Orch 0.3
 <!-- ASK mode: never -->
+
+0.2.0-dev.1–2: 紧急裁剪先尝试保留最近三条结果的首尾片段。 默认按需 Skills；按角色保留历史，切换仅在安全边界生效。以同路由真实用量校正估算，高密度内容额外计量；先削减旧工具，不改系统/用户约束；显式 read 分页直取当前会话的原始结果，restore 仅撤销编辑。若保护内容仍超预算，明确报错而非发送已知超限请求。缓存缺测需可辨识。复测仅限独立 60506，使用原验收方式和真实订阅。
+
 | ID | Open decision | Chosen | Class | Source |
 |---|---|---|---|---|
 | A-001 | compatibility | Orch 0.2.0-dev.0, DSH >=0.3.0-rc.1 <0.4.0-0; verify rc.1 only, leave legacy on main | interface | default |
