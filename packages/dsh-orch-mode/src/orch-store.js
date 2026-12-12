@@ -1,3 +1,4 @@
+import { openActivityLog } from './orch-activity.js'
 import { normalizePool, validRole } from './orch-failover.js'
 import { normalizePolicyMode } from './orch-policy.js'
 // Orchestrator's private executor notebook and per-session state store.
@@ -194,8 +195,14 @@ export function openOrchStore(root, sessionId) {
         text: clipText(row.size > 3600 ? `${row.text.slice(0, 400)}\n${row.tail}` : row.text, 800) })),
     ].join('\n')
   }
+  const activity = openActivityLog(db, scrub)
   return {
-    close: () => db.close(),
+    activity,
+    childSessionId: () => read('executor-child-session'),
+    setChildSessionId: id => save('executor-child-session', id),
+    humanCursor: () => read('executor-human-cursor'),
+    setHumanCursor: seq => save('executor-human-cursor', seq),
+    close() { activity.close(); db.close() },
     pool(role) { if (!validRole(role)) throw new TypeError('Invalid role'); return read(`pool:${role}`) },
     setPool(role, entries) {
       if (!validRole(role) || (entries !== null && !Array.isArray(entries))) throw new TypeError('Invalid pool')
@@ -310,6 +317,8 @@ export function openOrchStore(root, sessionId) {
         }
         if (reset) {
           remove.run(genericKey(route))
+          remove.run('executor-child-session')
+          remove.run('executor-human-cursor')
           if (read(legacyResetKey) === null) save(legacyResetKey, legacyReset.get().id)
           const resetRef = Number(append.run(Date.now(), null, 'reset', 'Execution memory reset by the user; earlier readable evidence remains available.').lastInsertRowid)
           save(resetKey(model), resetRef)

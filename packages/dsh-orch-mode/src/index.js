@@ -1,6 +1,7 @@
 import { clientRequestSchema } from '@deepseek-ai/dsh-client-connection'
 import { dshHomePath } from '@deepseek-ai/dsh-home-paths'
 import { createOrchHost } from './orch-host.js'
+import { createOrchContext, withOrchContext } from './orch-context.js'
 import { createPlannerPool } from './orch-planner-pool.js'
 import { installSpeedTransportHook } from './orch-speed.js'
 import { diag, setDiagStateDir } from './log.js'
@@ -11,7 +12,7 @@ diag(`orch-mode module loaded pid=${process.pid}`)
 
 export const name = 'dsh-orch-mode'
 export const inject = ['llm', 'sessions', 'agents', 'agentPresets']
-const endpoints = ['orch/state', 'orch/select', 'orch/configure', 'orch/pools', 'orch/policy']
+const endpoints = ['orch/activity', 'orch/state', 'orch/select', 'orch/configure', 'orch/pools', 'orch/policy']
 
 /** Register authenticated /api RPC endpoints for Pure Orch mode. */
 export function registerOrchTransport(connection, handler) {
@@ -51,8 +52,9 @@ export function apply(ctx, config = {}) {
   try { setDiagStateDir(ctx?.get?.('homePaths')?.stateDir ?? dshHomePath('state')) } catch {}
   diag(`orch-mode apply called keys=${Object.keys(config ?? {}).join(',')}`)
   const host = createOrchHost({ ctx, root: dshHomePath('state', 'dsh-orch-mode') })
+  Object.assign(host, { context: createOrchContext({ root: dshHomePath('state', 'dsh-orch-mode') }), executorSessions: new Set() })
   ctx.provide('dshOrchMode', host)
-  ctx.on('llm/stream', createPlannerPool(ctx, host))
+  ctx.on('llm/stream', withOrchContext(ctx, host, createPlannerPool(ctx, host)))
   ctx.on('llm/adapters-updated', () => host.invalidateCatalog())
   ctx.on('session/event', (session, event) => host.observe(session, event))
   ctx.on('session/disposed', session => host.disposeSession(session))

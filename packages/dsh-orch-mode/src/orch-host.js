@@ -56,30 +56,6 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     finally { clearTimeout(timer) }
   }
 
-  const activity = new Map(), currentRun = new Map()
-  const runsOf = id => { let runs = activity.get(id); if (!runs) activity.set(id, runs = new Map()); return runs }
-  const note = (id, entry) => {
-    const current = runsOf(id).get(currentRun.get(id))
-    if (!current) return
-    current.at = Date.now()
-    const prev = current.events.at(-1)
-    if (entry.kind === 'thought' && prev?.kind === 'thought') {
-      const next = typeof entry.text === 'string' ? entry.text : ''
-      if (next) {
-        const combined = prev.text ? `${prev.text}${next}` : next
-        prev.text = combined.length > 400 ? `…${combined.slice(-399)}` : combined
-      }
-      prev.at = current.at
-      return
-    }
-    current.events.push({ at: current.at, ...entry })
-    if (current.events.length > 40) current.events.splice(0, current.events.length - 40)
-  }
-  const activitiesOf = id => [...runsOf(id).values()].map(run => ({
-    active: run.active, at: run.at, callId: run.callId ?? '', events: run.events.map(event => ({ ...event })),
-  }))
-  const activityOf = id => activitiesOf(id).at(-1) ?? null
-
   const attached = s => s && (ctx.get?.('agentPresets')?.presetForSession?.(s) ?? s.header?.agentPreset) === ORCH_PRESET
   const requireSession = s => { if (!attached(s)) throw fault('unavailable', 'This session is not using Orchestrator'); return s }
   const storeFor = session => {
@@ -253,8 +229,6 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       controlsLoading: controlsPending(executor),
       hasExecution: Boolean(picked && db.hasExecution(executor)),
       resetRevision: db.revision(),
-      activity: activityOf(session.id),
-      activities: activitiesOf(session.id),
       activeRole: sessionsBusy.has(session.id) ? 'executor' : plannerRunning.has(session) ? 'planner' : null,
       usage: { planner: addUsage(meter(session), aux.planner), executor: aux.executor },
       usageSeries: buildUsageSeries(meter.series(session), db.usageSeries()),
@@ -438,7 +412,6 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
 
   return {
     close,
-    dispose() { for (const id of [...stores.keys()]) close(id) },
     state, select: selectExecutor, configure, attached, plannerContext, plannerSpeedMode,
     plannerPolicy, plannerPolicyForRequest, applyPlannerPolicy, recordPlannerStat,
     managesPlanner: request => Boolean(plannerContext(request)),
@@ -462,6 +435,9 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       }
       try {
         const session = ctx.get?.('sessions')?.get(id), agent = ctx.get?.('agents')?.get(id)
+        if (endpoint === 'orch/activity') {
+          return { ok: true, value: await storeFor(session).activity.read(payload, signal) }
+        }
         if (!['orch/state', 'orch/select', 'orch/configure', 'orch/pools', 'orch/policy'].includes(endpoint)) throw fault('invalid-input', 'Unknown Orchestrator action')
         if (endpoint === 'orch/state' && !attached(session)) return { ok: true, value: { enabled: false } }
         requireSession(session)
@@ -632,7 +608,19 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       }
       if (!db.selection() && picked) db.select(picked, false, undefined, route)
       const callId = String(toolContext.callId ?? '')
+      // One card spans all attempts, including automatic route changes and snapshot collection.
       const perform = async (execSignal, execToolContext) => {
+        const card = db.activity?.begin(callId, model)
+        try {
+          const result = await execute(execSignal, execToolContext, card)
+          card?.finish(result)
+          return result
+        } catch (error) {
+          card?.finish({ status: execSignal?.aborted ? 'aborted' : 'error' })
+          throw error
+        }
+      }
+      const execute = async (execSignal, execToolContext, card) => {
         db.bumpPlannerStat('delegations', 1)
         const workdir = access === 'workspace' ? context?.get?.('workingDirectory')?.get?.(session) : null
         const beforeSnap = workdir ? await captureWorkspaceSnapshot({ stateRoot: root, workdir }) : null
@@ -661,11 +649,6 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           }
         }
         const briefRef = db.record({ type: 'brief', text: `${mode} (${access}) — ${instruction}` })
-        const activityRuns = runsOf(session.id)
-        activityRuns.set(callId, { active: true, at: Date.now(), callId, events: [] })
-        while (activityRuns.size > 4) activityRuns.delete(activityRuns.keys().next().value)
-        currentRun.set(session.id, callId)
-        note(session.id, { kind: 'brief', text: args.instruction.slice(0, 240) })
         let latestRef = briefRef
         const pool = effectivePool(db, 'executor').entries
         const queue = pool.length ? buildCandidateQueue({ activeId: picked, pool, healthMap: db.routeHealth('executor') })
@@ -691,19 +674,20 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           const candidateInstruction = confirmedTools > 0
             ? `Continuation: previous candidates completed ${confirmedTools} confirmed tool calls. Inspect the transferred evidence (${latestRef}) and do not repeat completed changes.\n\n${instruction}` : instruction
 
+        card?.record({ type: 'route', model })
         const notebook = {
+          getChild: () => db.childSessionId(),
+          setChild: id => db.setChildSessionId(id),
+          getHuman: () => db.humanCursor() ?? -1,
+          setHuman: seq => db.setHumanCursor(seq),
           readExecution: () => db.readGeneric(route),
           saveExecution: state => db.saveGeneric(route, state),
           record: e => {
-            if (e.type === 'action' || e.type === 'thought') {
-              if (e.type === 'action') note(session.id, { kind: 'action', phase: e.phase, callId: e.callId ?? null, tool: e.tool, label: e.label ?? e.tool, input: typeof e.input === 'string' ? e.input.slice(0, 800) : null, output: typeof e.output === 'string' ? e.output.slice(0, 1800) : null, ref: e.ref ?? null })
-              else note(session.id, { kind: 'thought', text: typeof e.text === 'string' ? e.text.slice(0, 400) : '' })
-              return undefined
-            }
-            const ref = db.record(e)
+            if (/thought|reasoning/i.test(e.type)) return
+            card?.record(e)
+            if (e.type === 'action' || e.type === 'meter') return
+            const ref = db.record(e.type === 'evidence' ? { ...e, runId: callId } : e)
             if (ref) latestRef = ref
-            if (e.type === 'compacted') note(session.id, { kind: 'compacted', messages: e.replacedMessages ?? 0 })
-            else if (e.type === 'finish') { note(session.id, { kind: 'finish', status: e.status }); const current = activityRuns.get(callId); if (current) current.active = false }
             return ref
           },
         }
@@ -748,11 +732,9 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
             db.select(candidate.id, false, undefined, route)
             failover = { from: picked, to: candidate.id, reason: lastFailure?.message ?? 'Active route unavailable', failureKind: lastFailure?.kind ?? 'unavailable', attempts: [...attempts, { id: candidate.id, status: result.status }] }
             db.setFailover('executor', { ...failover, at: Date.now() })
-            note(session.id, { kind: 'failover', text: `${picked} → ${candidate.id}: ${failover.failureKind}` })
           }
         }
-        const actions = new Map((activityRuns.get(callId)?.events ?? []).filter(event => event.kind === 'action').map(event => [event.callId, event]))
-        const process = [...actions.values()].slice(-10).map(event => ({ action: event.label ?? event.tool ?? '', status: event.phase, ...(event.ref ? { ref: event.ref } : {}) }))
+        const process = card?.process() ?? []
         const snapshotMeta = await collectSnapshotMeta()
         return {
           ...result, process, ...(failover ? { failover } : {}),
@@ -774,7 +756,6 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           text: `Executor pool exhausted: ${attempts.map(a => `${a.id}: ${a.reason ?? a.failureKind}`).join('; ')}`,
           attempts, iterations: 0, toolCalls: confirmedTools, refs: [], evidence: latestRef, brief: briefRef, ...exhaustedSnap }
         db.record({ type: 'finish', ...exhausted })
-        note(session.id, { kind: 'finish', status: 'error', text: exhausted.text })
         db.setFailover('executor', { from: picked, to: null, failureKind: 'pool_exhausted', attempts, at: Date.now() })
         return exhausted
       }
@@ -786,8 +767,6 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           return await perform(bound, toolContext)
         } finally {
           sessionsBusy.delete(session.id)
-          const current = activity.get(session.id)?.get(currentRun.get(session.id))
-          if (current) current.active = false
           if (controller.signal.aborted) close(session.id)
         }
       }
@@ -822,8 +801,6 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         const settle = () => {
           lease.dispose()
           sessionsBusy.delete(session.id)
-          const current = activity.get(session.id)?.get(callId)
-          if (current) current.active = false
         }
         let outcome
         try {
@@ -857,16 +834,14 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       }
     },
     disposeSession(session) {
-      activity.delete(session.id)
-      currentRun.delete(session.id)
+      this.context?.disposeSession(session.id)
       const busy = sessionsBusy.get(session.id)
       if (busy) busy.abort(new Error('Orchestrator session detached'))
       else close(session.id)
       plannerRunning.delete(session)
     },
     dispose() {
-      activity.clear()
-      currentRun.clear()
+      this.context?.dispose()
       capabilities.clear()
       for (const controller of sessionsBusy.values()) controller.abort(new Error('Orchestrator unloaded'))
       for (const id of stores.keys()) if (!sessionsBusy.has(id)) close(id)

@@ -34,6 +34,13 @@ window.__ModuleLoader__.load({
 				orchControlsLoading: "Checking model options…",
 				orchExecutorUnavailable: "The selected executor is unavailable. Select another model to continue.",
 				orchExchangeTitle: "Planner and executor exchange",
+				orchCardCalls: "{n} calls",
+				orchCardContext: "Context {used}/{window}",
+				orchCardCache: "{n}% cached",
+				orchCardArchive: "Show saved output",
+				orchCardRetry: "Retry loading output",
+				orchCardMore: "Read more",
+				orchCardOffline: "Reconnecting…",
 				orchExchangeBrief: "Planner → Executor",
 				orchExchangeReply: "Executor → Planner",
 				orchExchangeProcess: "Execution steps",
@@ -54,7 +61,6 @@ window.__ModuleLoader__.load({
 				orchStatusAborted: "Stopped",
 				orchStatusYielded: "Handed back",
 				orchStatusError: "Failed",
-				orchActThought: "Thinking",
 				orchActRunning: "Running",
 				orchActLast: "Last run · {n} steps",
 				orchActStarted: "Start",
@@ -148,6 +154,13 @@ window.__ModuleLoader__.load({
 				orchControlsLoading: "正在读取模型支持的选项…",
 				orchExecutorUnavailable: "已选执行模型当前不可用，请选择其他模型继续。",
 				orchExchangeTitle: "编排与执行的往返",
+				orchCardCalls: "{n} 次调用",
+				orchCardContext: "上下文 {used}/{window}",
+				orchCardCache: "缓存命中 {n}%",
+				orchCardArchive: "查看归档输出",
+				orchCardRetry: "重新加载输出",
+				orchCardMore: "继续读取",
+				orchCardOffline: "正在重连…",
 				orchExchangeBrief: "编排 → 执行",
 				orchExchangeReply: "执行 → 编排",
 				orchExchangeProcess: "执行过程",
@@ -168,7 +181,6 @@ window.__ModuleLoader__.load({
 				orchStatusAborted: "已中止",
 				orchStatusYielded: "已交还",
 				orchStatusError: "失败",
-				orchActThought: "思考",
 				orchActRunning: "执行中",
 				orchActLast: "上次执行 · {n} 步",
 				orchActStarted: "开始",
@@ -403,31 +415,6 @@ window.__ModuleLoader__.load({
 				models
 			};
 		}
-		function readActivities(value) {
-			if (Array.isArray(value.activities)) return value.activities.map(readActivity).filter(Boolean);
-			return value.activity ? [readActivity(value.activity)].filter(Boolean) : null;
-		}
-		function readActivity(value) {
-			if (!value || !Array.isArray(value.events)) return null;
-			const events = value.events.slice(-40).filter((event) => event && typeof event === "object" && typeof event.kind === "string").map((event) => ({
-				kind: event.kind.slice(0, 24),
-				phase: typeof event.phase === "string" ? event.phase.slice(0, 16) : null,
-				tool: typeof event.tool === "string" ? event.tool.slice(0, 32) : null,
-				label: typeof event.label === "string" ? event.label.slice(0, 200) : null,
-				ref: typeof event.ref === "string" ? event.ref.slice(0, 24) : null,
-				messages: Number.isSafeInteger(event.messages) ? event.messages : 0,
-				status: typeof event.status === "string" ? event.status.slice(0, 24) : null,
-				text: typeof event.text === "string" ? event.text.slice(0, 400) : null,
-				callId: typeof event.callId === "string" ? event.callId : null,
-				input: typeof event.input === "string" ? event.input.slice(0, 800) : null,
-				output: typeof event.output === "string" ? event.output.slice(0, 1800) : null
-			}));
-			return {
-				active: value.active === true,
-				callId: typeof value.callId === "string" ? value.callId : "",
-				events
-			};
-		}
 		function createOrchComposer(rpc, sessions, connection) {
 			const stores = /* @__PURE__ */ new WeakMap();
 			return { forSession(id) {
@@ -439,7 +426,7 @@ window.__ModuleLoader__.load({
 		}
 		function createOrchSession(rpc, { sessionId, session }, generation, page = globalThis.document) {
 			const listeners = /* @__PURE__ */ new Set(), preset = session.projections.faceOf("agentPreset");
-			let snapshot = EMPTY, read, write, dirty = false, timer, catalogTimer, offs = [];
+			let snapshot = EMPTY, read, write, dirty = false, catalogTimer, offs = [];
 			let reading = Promise.resolve();
 			let running = false;
 			const eligible = () => listeners.size > 0 && preset.getSnapshot() === "orchestrator" && !session.getSnapshot().removed && (!generation || !!generation.getSnapshot()) && page?.visibilityState !== "hidden";
@@ -481,7 +468,6 @@ window.__ModuleLoader__.load({
 					model: value.executorRoute.model
 				} : null;
 				const executor = text(value.executor) ? value.executor : null;
-				const activities = readActivities(value) ?? [];
 				const catalogStatus = Array.isArray(value.catalogStatus) ? value.catalogStatus.filter((item) => text(item?.id) && text(item.name) && [
 					"loading",
 					"slow",
@@ -559,8 +545,6 @@ window.__ModuleLoader__.load({
 					toolStats,
 					hasExecution: value.hasExecution === true,
 					resetRevision: Number.isSafeInteger(value.resetRevision) && value.resetRevision >= 0 ? value.resetRevision : null,
-					activity: activities.at(-1) ?? null,
-					activities,
 					executor,
 					selectionSaved: value.selectionSaved === true,
 					activeRole: running && (value.activeRole === "planner" || value.activeRole === "executor") ? value.activeRole : null,
@@ -617,8 +601,6 @@ window.__ModuleLoader__.load({
 			}
 			const resync = () => {
 				invalidate();
-				clearInterval(timer);
-				timer = void 0;
 				running = session.getSnapshot().running === true;
 				if (!eligible()) {
 					publish(EMPTY);
@@ -630,14 +612,11 @@ window.__ModuleLoader__.load({
 					activeRole: null
 				});
 				refresh();
-				if (running) timer = setInterval(refresh, 2e3);
 			};
 			const onRun = () => {
 				const view = session.getSnapshot();
 				if (running !== (view.running === true) || view.removed) {
 					running = view.running === true;
-					clearInterval(timer);
-					timer = void 0;
 					if (!eligible()) {
 						invalidate();
 						publish(EMPTY);
@@ -647,7 +626,6 @@ window.__ModuleLoader__.load({
 						...snapshot,
 						activeRole: null
 					});
-					if (running) timer = setInterval(refresh, 2e3);
 					refresh();
 				}
 			};
@@ -766,6 +744,8 @@ window.__ModuleLoader__.load({
 			};
 			return {
 				getSnapshot: () => snapshot,
+				generation,
+				activity: (payload, signal) => rpc('orch/activity', { ...payload, sessionId }, signal),
 				refresh,
 				select,
 				selectPlanner,
@@ -792,7 +772,6 @@ window.__ModuleLoader__.load({
 						for (const off of offs) off?.();
 						offs = [];
 						page?.removeEventListener("visibilitychange", resync);
-						clearInterval(timer);
 						invalidate();
 						snapshot = EMPTY;
 					};
@@ -1868,16 +1847,6 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 		//#region src/client/exchange.jsx
-		const MODES = {
-			consult: "orchModeConsult",
-			step: "orchModeStep",
-			propose: "orchModePropose",
-			autonomous: "orchModeAutonomous"
-		};
-		const ACCESS = {
-			"read-only": "orchAccessReadOnly",
-			workspace: "orchAccessWorkspace"
-		};
 		const STATUS = {
 			proposed: "orchStatusProposed",
 			completed: "orchStatusCompleted",
@@ -1891,209 +1860,171 @@ window.__ModuleLoader__.load({
 			succeeded: "orchActSucceeded",
 			failed: "orchActFailed"
 		};
-		const firstLine = (text) => text.split("\n", 1)[0].replaceAll("**", "").slice(0, 160);
-		const label = (t, map, key) => Object.hasOwn(map, key) ? t(map[key]) : key;
-		function actionRows(events) {
-			const rows = [];
-			for (const event of events) {
-				if (event.kind === "thought") {
-					rows.push({
-						key: `t:${rows.length}`,
-						thought: event.text ?? ""
-					});
-					continue;
-				}
-				if (event.kind === "compacted") {
-					rows.push({
-						key: `c:${rows.length}`,
-						compacted: event.messages ?? 0
-					});
-					continue;
-				}
-				if (event.kind !== "action") continue;
-				const open = event.phase === "started" ? -1 : rows.findIndex((row) => row.callId && row.callId === event.callId && row.phase === "started");
-				if (open >= 0) rows[open] = {
-					...rows[open],
-					phase: event.phase,
-					output: event.output ?? null,
-					ref: event.ref ?? null
+		// Cards read only public records, never raw LLM messages. Keep the cursor across
+		// transport restarts. Completed cards fetch a single summary until opened.
+		function useActivity(store, callId, live, expanded) {
+			const [log, setLog] = react.useState({ events: [] });
+			const cursor = react.useRef(0);
+			const generation = store.generation;
+			const summary = !live && !expanded;
+			react.useEffect(() => {
+				if (!store.activity || !callId) return;
+				let controller, retry, closed = false;
+				const stop = () => { clearTimeout(retry); controller?.abort(); };
+				const sync = () => {
+					stop();
+					if (closed || document.visibilityState === 'hidden' || (generation && !generation.getSnapshot())) return;
+					controller = new AbortController();
+					void read(controller.signal);
 				};
-				else rows.push({
-					key: `a:${rows.length}`,
-					callId: event.callId,
-					phase: event.phase,
-					tool: event.tool,
-					label: event.label,
-					input: event.input ?? null,
-					output: event.output ?? null,
-					ref: event.ref ?? null
-				});
+				async function read(signal) {
+					try {
+						let follow = false;
+						while (!signal.aborted) {
+							const response = await store.activity({ callId, after: cursor.current, follow, summary }, signal);
+							if (signal.aborted) return;
+							if (!response?.ok) throw Error('activity');
+							const { events, more, active, known } = response.value;
+							const finish = events.findLast(e => e.kind === 'finish');
+							if (summary) {
+								if (finish) setLog(old => ({ ...old, finish, error: false }));
+								return;
+							}
+							const delta = events.filter(e => e.seq > cursor.current);
+							if (delta.length) cursor.current = delta.at(-1).seq;
+							const interrupted = known && !active && !more;
+							setLog(old => ({ events: delta.length ? old.events.concat(delta) : old.events,
+								finish: finish ?? old.finish, interrupted: interrupted && !finish && !old.finish }));
+							if (finish || (!more && (!live || interrupted))) return;
+							follow = !more;
+						}
+					} catch {
+						if (signal.aborted) return;
+						setLog(old => ({ ...old, error: true }));
+						if (live || expanded) retry = setTimeout(sync, 3000);
+					}
+				}
+				const off = generation?.subscribe(sync);
+				document.addEventListener('visibilitychange', sync);
+				sync();
+				return () => { closed = true; stop(); off?.(); document.removeEventListener('visibilitychange', sync); };
+			}, [store, callId, live, summary, generation]);
+			return log;
+		}
+		function cardRows(events, fallback) {
+			const rows = [], calls = new Map();
+			let meter, start, model;
+			for (const event of events) {
+				if (event.kind === 'start') start = event.at;
+				if (event.kind === 'route' || event.kind === 'start') model = event.model;
+				if (event.kind === 'meter') meter = event;
+				if (event.kind === 'compacted') rows.push(event);
+				if (event.kind !== 'action') continue;
+				let row = calls.get(event.callId);
+				if (!row) {
+					row = { started: event.at };
+					calls.set(event.callId, row);
+					rows.push(row);
+				}
+				Object.assign(row, event, { input: event.input ?? row.input });
 			}
-			return rows;
-		}
-		const evidenceLabel = (t, ref) => fill(t("orchExchangeRefs"), { refs: ref });
-		const STEP_META = (phase) => phase === "failed" || phase === "started" || phase === "succeeded" ? phase : "other";
-		const stepLabel = (t, phase) => STEP_META(phase) === "other" ? "" : t(STEP[phase]);
-		const validRef = (ref) => typeof ref === "string" && /^[px]:\d+$/.test(ref);
-		function CardPart({ title, kind, aside, children }) {
-			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("section", {
-				className: "dshOrchPart",
-				"data-part": kind,
-				"aria-label": title,
-				children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-					className: "dshOrchPartHeader",
-					children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("strong", {
-						className: "dshOrchPartTitle",
-						children: title
-					}), aside]
-				}), children]
+			if (!calls.size && Array.isArray(fallback)) fallback.forEach((e, index) => {
+				if (typeof e?.action === 'string') rows.push({ kind: 'action', label: e.action, phase: e.status, ref: e.ref, callId: 'legacy-' + index });
 			});
+			return { rows, meter, start, model, calls: calls.size };
 		}
-		function StepLabel({ status, tone, children, reference }) {
-			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
-				status && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-					className: "dshOrchStepStatus",
-					"data-status": tone,
-					children: status
-				}),
-				/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-					className: "dshOrchStepName",
-					title: children || void 0,
-					children
-				}),
-				validRef(reference) && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-					className: "dshOrchStepRef",
-					children: reference
-				})
-			] });
+		const cardNumber = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
+		const duration = ms => ms < 60000 ? `${(Math.max(ms, 0) / 1000).toFixed(1)}s` : `${Math.floor(ms/60000)}m ${Math.floor(ms/1000)%60}s`;
+		const el = (type, props, ...children) => react_jsx_runtime.jsxs(type, { ...props, children });
+		function ActionRow({ row, t, store, callId, now, done }) {
+			const [archive, setArchive] = react.useState(null);
+			const request = react.useRef(null);
+			react.useEffect(() => () => request.current?.abort(), []);
+			const load = async () => {
+				request.current?.abort();
+				const { signal } = request.current = new AbortController();
+				setArchive({ ...archive, busy: true });
+				try {
+					const response = await store.activity({ callId, detail: row.seq, offset: archive?.next ?? 0 }, signal);
+					if (signal.aborted) return;
+					if (!response?.ok) throw Error('archive');
+					setArchive({ text: (archive?.text ?? '') + response.value.text, next: response.value.next });
+				} catch { if (!signal.aborted) setArchive({ ...archive, error: true }); }
+			};
+			const phase = row.phase === 'started' && done ? 'aborted' : row.phase;
+			const name = (row.label === row.tool && row.input ? row.input.split('\n')[0] : row.label) || row.tool;
+			const output = archive?.text ?? row.output;
+			const hasDetail = row.input || output || (row.ref && row.seq);
+			const status = phase === 'aborted' ? t('orchStatusAborted') : Object.hasOwn(STEP, phase) ? t(STEP[phase]) : '';
+			const line = el(hasDetail ? 'summary' : 'div', { className: hasDetail ? undefined : 'dshOrchStepReadOnly' },
+				el('span', { className: 'dshOrchStepStatus', 'data-status': phase }, status),
+				el('span', { className: 'dshOrchStepName', title: name }, name),
+				row.started && el('span', { className: 'dshOrchStepRef' }, duration((phase === 'started' ? now : row.at) - row.started)));
+			return el(hasDetail ? 'details' : 'div', { className: 'dshOrchStep' }, line,
+				row.input && el('pre', null, row.input), output && el('pre', null, output),
+				row.seq && row.ref && archive?.next !== null && el('button', { type: 'button', className: 'dshOrchRead', onClick: load, disabled: !!archive?.busy },
+					archive?.error ? t('orchCardRetry') : archive?.busy ? '…' : archive?.next ? t('orchCardMore') : `${t('orchCardArchive')} · ${row.ref}`));
 		}
-		function Steps({ rows, fallback, t }) {
-			if (!rows.length && !fallback.length) return null;
-			return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(CardPart, {
-				kind: "steps",
-				title: t("orchExchangeProcess"),
-				children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-					className: "dshOrchSteps",
-					children: rows.length ? rows.map((row) => row.thought !== void 0 ? /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("details", {
-						className: "dshOrchStep dshOrchTool",
-						children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("summary", { children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(StepLabel, {
-							status: t("orchActThought"),
-							children: firstLine(row.thought)
-						}) }), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-							className: "dshOrchThoughtBody",
-							children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchMarkdown, { text: row.thought })
-						})]
-					}, row.key) : row.compacted !== void 0 ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-						className: "dshOrchStep dshOrchStepReadOnly",
-						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(StepLabel, { children: fill(t("orchActCompacted"), { n: row.compacted }) })
-					}, row.key) : /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("details", {
-						className: "dshOrchStep dshOrchTool",
-						children: [
-							/* @__PURE__ */ (0, react_jsx_runtime.jsx)("summary", { children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(StepLabel, {
-								status: stepLabel(t, row.phase),
-								tone: STEP_META(row.phase),
-								reference: row.ref,
-								children: row.label ?? row.tool ?? ""
-							}) }),
-							row.input && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-								className: "dshOrchToolLabel",
-								children: t("orchToolInput")
-							}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("pre", {
-								className: "dshOrchToolText",
-								children: row.input
-							})] }),
-							row.output && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-								className: "dshOrchToolLabel",
-								children: t("orchToolOutput")
-							}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("pre", {
-								className: "dshOrchToolText",
-								children: row.output
-							})] })
-						]
-					}, row.key)) : fallback.map((step, index) => /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-						className: "dshOrchStep dshOrchStepReadOnly",
-						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)(StepLabel, {
-							status: stepLabel(t, step.status),
-							tone: STEP_META(step.status),
-							reference: step.ref,
-							children: step.action
-						})
-					}, index))
-				})
-			});
+		function cardView(rows, running, status, opened) {
+			const failed = !running && !['completed', 'proposed', 'yielded', 'reverted', 'noop'].includes(status);
+			const mode = running ? 'live' : failed ? 'failed' : 'done';
+			// Completion changes mode, so a manually opened live card folds exactly once.
+			const open = opened?.mode === mode ? opened.value : failed;
+			const shown = open ? rows : running ? rows.filter(row => row.kind === 'action').slice(-3) : [];
+			return { failed, mode, open, shown };
 		}
-		function OrchWorkCard({ data, activity, t }) {
-			const { mode, access, running, value: result } = data;
-			const instruction = data.instruction?.trim() ?? "";
-			const reply = typeof result?.text === "string" ? result.text.trim() : "";
-			const status = typeof result?.status === "string" ? result.status : "";
-			const route = typeof result?.provider === "string" && typeof result?.model === "string" ? `${result.model} · ${result.provider}` : "";
-			const refs = [...new Set([result?.evidence, ...Array.isArray(result?.refs) ? result.refs : []].filter(validRef))].slice(0, 12);
-			const refsRange = typeof result?.refsRange === "string" && result.refsRange.trim() ? result.refsRange.trim() : "";
-			const refLabels = [...refs, ...refsRange ? [refsRange] : []];
-			const reports = Array.isArray(result?.reports) ? result.reports.filter((report) => typeof report?.summary === "string") : [];
-			const meta = [mode && label(t, MODES, mode), access && label(t, ACCESS, access)].filter(Boolean);
-			const rows = actionRows(activity?.events ?? []);
-			const fallback = !rows.length && Array.isArray(result?.process) ? result.process.filter((step) => typeof step?.action === "string") : [];
-			const resultStatus = running ? t("orchExchangeRunning") : status ? Object.hasOwn(STATUS, status) ? t(STATUS[status]) : status : "";
-			const rounds = Number.isSafeInteger(result?.iterations) && result.iterations > 0 ? fill(t("orchExchangeRounds"), { n: result.iterations }) : "";
-			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-				className: "dshOrchText",
-				role: "group",
-				"aria-label": t("orchExchangeTitle"),
-				children: [
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(CardPart, {
-						kind: "brief",
-						title: t("orchExchangeBrief"),
-						aside: meta.length > 0 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-							className: "dshOrchPartMeta",
-							children: meta.join(" · ")
-						}),
-						children: /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-							className: "dshOrchTextBody",
-							children: instruction ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchMarkdown, { text: instruction }) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: t(running ? "orchExchangePending" : "orchExchangeEmpty") })
-						})
-					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(Steps, {
-						rows,
-						fallback,
-						t
-					}),
-					/* @__PURE__ */ (0, react_jsx_runtime.jsx)(CardPart, {
-						kind: "reply",
-						title: t("orchExchangeReply"),
-						aside: /* @__PURE__ */ (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [(route || rounds) && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-							className: "dshOrchPartMeta",
-							children: [route, rounds].filter(Boolean).join(" · ")
-						}), resultStatus && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-							className: "dshOrchResultStatus",
-							"data-status": running ? "running" : status,
-							children: resultStatus
-						})] }),
-						children: !running && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-							className: "dshOrchTextBody",
-							children: [
-								reports.map((report, index) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-									className: "dshOrchThought",
-									children: [
-										/* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchMarkdown, { text: report.summary }),
-										typeof report.question === "string" && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchMarkdown, { text: report.question }),
-										validRef(report.ref) && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-											className: "dshOrchEvidence",
-											children: evidenceLabel(t, report.ref)
-										})
-									]
-								}, index)),
-								reply ? /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchMarkdown, { text: reply }) : /* @__PURE__ */ (0, react_jsx_runtime.jsx)("p", { children: t("orchExchangeEmpty") }),
-								!!refLabels.length && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-									className: "dshOrchEvidence",
-									children: evidenceLabel(t, refLabels.join(" · "))
-								})
-							]
-						})
-					})
-				]
-			});
+		function OrchWorkCard({ t, store, callId, data }) {
+			const result = data.value;
+			const live = data.running || result?.status === 'running';
+			const [opened, setOpened] = react.useState(null);
+			const [now, setNow] = react.useState(Date.now);
+			const shouldExpand = !live && !['completed', 'proposed', 'yielded', 'reverted', 'noop'].includes(result?.status);
+			const log = useActivity(store, callId, live, shouldExpand || !!opened?.value);
+			const { rows, meter, start, model, calls } = react.useMemo(() => cardRows(log.events, result?.process), [log.events, result]);
+			const finish = log.finish;
+			const running = live && !finish && !log.interrupted;
+			const status = finish?.status ?? (log.interrupted && live ? 'aborted' : result?.status);
+			const { failed, mode, open, shown } = cardView(rows, running, status, opened);
+			const body = react.useRef(null), following = react.useRef(true);
+			react.useEffect(() => {
+				if (!running) return;
+				const timer = setInterval(() => setNow(Date.now()), 1000);
+				return () => clearInterval(timer);
+			}, [running]);
+			react.useEffect(() => {
+				if (running && open && following.current && body.current && !body.current.querySelector("details[open]")) body.current.scrollTop = body.current.scrollHeight;
+			}, [log.events, running, open]);
+			const title = running ? t('orchActRunning') : Object.hasOwn(STATUS, status) ? t(STATUS[status]) : status;
+			const callCount = finish?.calls ?? result?.toolCalls ?? calls;
+			const from = finish?.start ?? start;
+			const stats = [fill(t('orchCardCalls'), { n: Math.max(calls, callCount) }),
+				meter?.tokens && `${cardNumber.format(meter.tokens)} tok`,
+				meter?.contextTokens && fill(t('orchCardContext'), { used: cardNumber.format(meter.contextTokens), window: meter.contextWindow ? cardNumber.format(meter.contextWindow) : '—' }),
+				Number.isFinite(meter?.cacheRatio) && fill(t('orchCardCache'), { n: Math.round(meter.cacheRatio * 100) })].filter(Boolean);
+			const reply = !running && (result?.status === 'running' ? finish?.text : result?.text || finish?.text);
+			const refs = [...new Set([result?.evidence, ...(Array.isArray(result?.refs) ? result.refs : []), result?.refsRange].filter(Boolean))];
+			const lastFailure = failed && rows.findLast(row => row.phase === 'failed');
+			const warning = failed && (lastFailure?.output || reply || title);
+			const textBlock = (title, text) => text && el('section', { className: 'dshOrchTextBody' }, el('strong', null, title), react_jsx_runtime.jsx(OrchMarkdown, { text }));
+			return el('section', { className: 'dshOrchCard', 'aria-label': t('orchExchangeTitle') },
+				el('button', { type: 'button', className: 'dshOrchHead', 'aria-expanded': open,
+					onClick: () => { following.current = true; setOpened({ mode, value: !open }); } },
+					el('span', { className: 'dshOrchStepStatus', 'data-status': failed ? 'failed' : status }, title),
+					el('strong', { className: 'dshOrchStepName' }, finish?.model || model || result?.model || t('orchExecutor')),
+					!running && stats[0], from && (running || finish) && duration((finish?.at ?? now) - from), open ? '▾' : '▸'),
+				warning && el('div', { className: 'dshOrchWarning' }, warning.slice(0, 360)),
+				(open || running) && el('div', { className: 'dshOrchScroll', ref: body, onScroll: e => {
+					const s = e.currentTarget;
+					following.current = s.scrollHeight - s.clientHeight - s.scrollTop < 24;
+				} },
+					open && textBlock(t('orchExchangeBrief'), data.instruction),
+					shown.length > 0 && el('div', { className: 'dshOrchSteps', 'aria-label': t('orchExchangeProcess') }, shown.map(row => row.kind === 'compacted'
+						? react_jsx_runtime.jsx('div', { className: 'dshOrchMeasure', children: fill(t('orchActCompacted'), { n: row.messages }) + (row.before && row.after ? ` · ${cardNumber.format(row.before)} → ${cardNumber.format(row.after)}` : '') }, row.seq)
+						: react_jsx_runtime.jsx(ActionRow, { row, store, callId, t, now, done: !running }, 'a:' + row.callId))),
+					open && Array.isArray(result?.reports) && result.reports.map((item, i) => react_jsx_runtime.jsx(OrchMarkdown, { text: [item.summary, item.question].filter(Boolean).join('\n') }, i)),
+					open && textBlock(t('orchExchangeReply'), reply),
+					open && refs.length > 0 && el('small', null, fill(t('orchExchangeRefs'), { refs: refs.join(' · ') }))),
+				(open || running) && el('div', { className: 'dshOrchMeasure' }, stats.join(' · '), log.error && ` · ${t('orchCardOffline')}`));
 		}
 		//#endregion
 		//#region src/client/node.jsx
@@ -2117,12 +2048,12 @@ window.__ModuleLoader__.load({
 		}
 		function callArgs(raw) {
 			try {
-				const value = JSON.parse(raw);
+				const value = typeof raw === "string" ? JSON.parse(raw) : raw;
 				const read = (key) => typeof value?.[key] === "string" ? value[key] : "";
 				const mode = read("mode"), requested = read("access");
 				const access = mode === "consult" || mode === "propose" || requested === "read-only" ? "read-only" : ["step", "autonomous"].includes(mode) && (!requested || requested === "workspace") ? "workspace" : "";
 				return {
-					instruction: read("instruction"),
+					instruction: read("instruction") || read("message"),
 					mode,
 					access
 				};
@@ -2200,12 +2131,7 @@ window.__ModuleLoader__.load({
 			}) : null;
 		}
 		function Exchange({ node, t, store }) {
-			const select = () => store.getSnapshot().activities?.find((run) => run.callId && run.callId === node?.id) ?? null;
-			return /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchWorkCard, {
-				t,
-				activity: (0, react.useSyncExternalStore)(store.subscribe, select, select),
-				data: node?.data ?? {}
-			});
+			return react_jsx_runtime.jsx(OrchWorkCard, { t, store, callId: node.id, data: node.data }, node.id);
 		}
 		//#endregion
 		//#region src/client/style.js
@@ -2245,13 +2171,22 @@ window.__ModuleLoader__.load({
 .dshOrchUsage dl>div { display:flex;justify-content:space-between;gap:8px;margin:2px 0; }
 .dshOrchUsage dt { color:var(--dsw-alias-label-secondary); }
 .dshOrchUsage dd { margin:0;font-variant-numeric:tabular-nums; }
-.dshOrchText {
+.dshOrchHead,.dshOrchRead{display:flex;gap:8px;align-items:center;min-width:0;font:inherit;color:inherit;border:0;background:transparent;cursor:pointer;border-radius:6px;text-align:start}
+.dshOrchHead{width:100%;padding:4px;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.dshOrchRead{font-size:12px;color:var(--dsw-alias-brand-primary);padding:4px 8px}
+.dshOrchHead:hover,.dshOrchRead:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dshOrchHead:focus-visible,.dshOrchRead:focus-visible{outline:2px solid var(--dsw-alias-brand-primary)}
+.dshOrchMeasure{padding:6px 4px 0;color:var(--dsw-alias-label-secondary);font-size:12px;font-variant-numeric:tabular-nums}
+.dshOrchScroll{max-height:min(27rem,50vh);overflow:auto;overscroll-behavior:contain}
+.dshOrchWarning{padding:5px 4px;font-size:13px;white-space:pre-wrap;color:var(--dsw-alias-state-error-primary)}
+.dshOrchCard pre{margin:4px 8px;max-height:14rem;padding:6px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--dsw-alias-markdown-code-block)}
+.dshOrchCard {
   box-sizing:border-box;min-width:0;overflow-wrap:anywhere;padding:10px 12px;border-radius:10px;
   color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);
 }
 .dshOrchTextBody { margin:8px 0;font-size:14px; }
-.dshOrchTextBody :is(p,ul,ol),.dshOrchThoughtBody :is(p,ul,ol) { margin:6px 0; }
-.dshOrchTextBody :is(ul,ol),.dshOrchThoughtBody :is(ul,ol) { padding-inline-start:20px; }
+.dshOrchTextBody :is(p,ul,ol) { margin:6px 0; }
+.dshOrchTextBody :is(ul,ol) { padding-inline-start:20px; }
 .dshOrchMdHeading { font-weight:600; }
 .dshOrchMdTableScroll { max-width:100%;overflow-x:auto;margin:8px 0; }
 .dshOrchMdTableScroll:focus-visible { outline:2px solid var(--dsw-alias-label-secondary);outline-offset:-2px; }
@@ -2268,21 +2203,9 @@ window.__ModuleLoader__.load({
   box-sizing:border-box;max-height:14rem;overflow:auto;padding:6px 8px;margin:4px 0 8px;white-space:pre-wrap;
   border-radius:6px;background:var(--dsw-alias-markdown-code-block);color:var(--dsw-alias-label-primary);
 }
-.dshOrchTool,.dshOrchThought { margin:4px 0;padding-inline-start:8px;border-inline-start:1px solid var(--dsw-alias-border-l2); }
-.dshOrchThoughtBody { color:var(--dsw-alias-label-primary); }
-.dshOrchEvidence { color:var(--dsw-alias-label-secondary);font-size:12px; }
-
-.dshOrchPart{min-width:0}
-.dshOrchPart+.dshOrchPart{margin-block-start:14px;padding-block-start:12px;border-block-start:1px solid var(--dsw-alias-border-l2)}
-.dshOrchPartHeader{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 9px;margin:0 0 6px}
-.dshOrchPartTitle{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:700;line-height:1.45}
-.dshOrchPart[data-part="brief"]>.dshOrchPartHeader,.dshOrchPart[data-part="reply"]>.dshOrchPartHeader{padding-inline-start:8px;border-inline-start:3px solid var(--dsw-alias-border-l2)}
-.dshOrchPart[data-part="reply"]>.dshOrchPartHeader{border-inline-start-color:var(--dsw-alias-brand-primary)}
-.dshOrchPartMeta,.dshOrchStepRef,.dshOrchToolLabel{min-width:0;color:var(--dsw-alias-label-secondary);font-size:12px;overflow-wrap:anywhere}
-.dshOrchPartMeta{margin-inline-start:auto}
-.dshOrchResultStatus,.dshOrchStepStatus{flex:none;padding:1px 6px;border:1px solid var(--dsw-alias-border-l1);border-radius:5px;color:var(--dsw-alias-label-primary);font-size:11px;font-weight:600;line-height:1.45;white-space:nowrap}
-.dshOrchResultStatus[data-status="error"],.dshOrchStepStatus[data-status="failed"]{color:var(--dsw-alias-state-error-primary);border-color:currentColor}
-.dshOrchResultStatus[data-status="limited"]{color:var(--dsw-alias-state-warn-primary);border-color:currentColor}
+.dshOrchStepRef{min-width:0;color:var(--dsw-alias-label-secondary);font-size:12px;overflow-wrap:anywhere}
+.dshOrchStepStatus{flex:none;padding:1px 6px;border:1px solid var(--dsw-alias-border-l1);border-radius:5px;color:var(--dsw-alias-label-primary);font-size:11px;font-weight:600;line-height:1.45;white-space:nowrap}
+.dshOrchStepStatus[data-status="failed"]{color:var(--dsw-alias-state-error-primary);border-color:currentColor}
 .dshOrchSteps{min-width:0;border:1px solid var(--dsw-alias-border-l1);border-radius:7px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.5}
 .dshOrchStep+.dshOrchStep{border-block-start:1px solid var(--dsw-alias-border-l1)}
 .dshOrchSteps .dshOrchStep{margin:0;padding:0;border-inline-start:0}
@@ -2296,7 +2219,6 @@ window.__ModuleLoader__.load({
 .dshOrchStepName{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dshOrchStep[open] .dshOrchStepName,.dshOrchStepReadOnly .dshOrchStepName{white-space:normal;overflow-wrap:anywhere}
 .dshOrchStepRef{flex:none;font-variant-numeric:tabular-nums}
-.dshOrchStep .dshOrchToolText,.dshOrchStep .dshOrchThoughtBody{margin:2px 8px 6px}
 .dshOrchToolLabel{display:block;margin:2px 8px 0}
 
 /* ── Pure Orch seat: the composer's single model entry point while the
