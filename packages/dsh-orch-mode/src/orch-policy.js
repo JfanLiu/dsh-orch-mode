@@ -81,12 +81,17 @@ const noticeText = message => typeof message?.content === 'string' ? message.con
     ? message.content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')
     : ''
 
-/** Append the readonly notice as a trailing system message (idempotent per request). */
+/** Keep the notice with the stable system prefix, never after a tool result.
+ * Enforcement remains in tool admission/guards, independent of the notice. */
 export function appendPolicyNotice(messages = [], notice = POLICY_NOTICE) {
   if (!Array.isArray(messages) || !notice) return messages
-  const last = messages.at(-1)
-  if (last?.role === 'system' && noticeText(last) === notice) return messages
-  return [...messages, { role: 'system', content: [{ type: 'text', text: notice }] }]
+  let i = 0
+  while (messages[i]?.role === 'system') {
+    if (noticeText(messages[i]) === notice) return messages
+    i++
+  }
+  const policy = { role: 'system', content: [{ type: 'text', text: notice }] }
+  return [...messages.slice(0, i), policy, ...messages.slice(i)]
 }
 
 /**

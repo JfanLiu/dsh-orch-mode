@@ -106,7 +106,7 @@ test('readonly llm/stream gate also hides external MCP tools from the planner re
     await drain(poolMiddleware(request, () => { nextCalls += 1; return 'passthrough' }))
     assert.equal(nextCalls, 0, 'readonly must re-dispatch the gated request')
     assert.deepEqual(llm.sent[0].tools.map(t => t.name), ['read', 'orch_work'])
-    assert.equal(llm.sent[0].messages.at(-1).content[0].text, POLICY_NOTICE)
+    assert.equal(llm.sent[0].messages[0].content[0].text, POLICY_NOTICE)
     assert.deepEqual(request.tools.map(t => t.name), [
       'read', 'write', 'orch_work', 'mcp__feishu__bitable_ops', 'mcp__feishu__doc_read', 'mcp__feishu__calendar_ops',
     ], 'the frozen request stays untouched')

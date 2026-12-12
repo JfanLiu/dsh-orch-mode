@@ -64,9 +64,14 @@ function completed(messages, scope, identities) {
 function tokens(value) {
   const data = JSON.stringify(value) ?? ''
   let cost = Buffer.byteLength(data) / 3
-  for (const [run] of data.matchAll(/[A-Za-z0-9+/_=-]{96,}/g)) {
-    const diversity = new Set(run.slice(0, 256)).size
-    if (diversity >= 14) cost += run.length * (diversity >= 32 ? 0.54 : 0.29)
+  // 64/76-column Base64 and a repetitive header followed by random bytes
+  // should not evade the long-run estimate.
+  for (const [run] of data.matchAll(/[A-Za-z0-9+/_=-]{64,}/g)) {
+    for (let i = 0; i < run.length; i += 256) {
+      const block = run.slice(i, i + 256)
+      const diversity = new Set(block).size
+      if (diversity >= 14) cost += block.length * (diversity >= 32 ? 0.54 : 0.29)
+    }
   }
   return Math.ceil(cost)
 }
@@ -91,11 +96,13 @@ function clip(row, chars, note, auto = false) {
   return content === original.content ? original : { ...original, content }
 }
 
-function createScope(key, db) {
+function createScope(key, db, hints = {}) {
   const edits = new Map(db.prepare('SELECT id, chars, note FROM edits WHERE scope=?').all(key).map(e => [e.id, e]))
-  const stamps = new Map(), identities = new WeakMap()
-  let catalog = new Map(), originals = new Map(), meter = null, cache = null
-  let anchor, pending, routeKey
+  // Only opaque ids, generated status lines and excerpt lengths may cross a
+  // detached native handle. No messages, tool text or catalog survive disposal.
+  const stamps = new Map(hints.stamps), clips = new Map(hints.clips), identities = new WeakMap()
+  let catalog = new Map(), originals = new Map(), meter = null, cache = hints.cache ?? null
+  let anchor = hints.anchor, pending, routeKey = hints.routeKey, clipBudget = hints.clipBudget
   function execute(args) {
     const fail = error => ({ ok: false, error })
     if (!actions.includes(args?.action)) return fail('Expected inspect, read, drop, shorten, summary or restore.')
@@ -148,9 +155,12 @@ function createScope(key, db) {
       db.exec('COMMIT')
     } catch (err) { db.exec('ROLLBACK'); throw err }
     for (const [id, edit] of changes) {
+      clips.delete(id)
       if (edit) edits.set(id, edit)
       else edits.delete(id)
     }
+    if (changes.size) anchor = undefined
+    if (reset) clips.clear()
     return { ok: true, action, count: changes.size, applies: 'next request',
       ...(action === 'restore' ? { notice: 'Edits cleared. Pressure can still hide the original. Use context read for a page.' } : {}) }
   }
@@ -159,6 +169,8 @@ function createScope(key, db) {
     const route = digest(JSON.stringify([provider, model, tools, system]))
     if (routeKey !== route) {
       routeKey = route
+      clips.clear()
+      stamps.clear()
       anchor = pending = undefined
       cache = null
     }
@@ -167,15 +179,23 @@ function createScope(key, db) {
     const window = positive(contextWindow) ? contextWindow : null
     const reserve = window ? (positive(maxTokens) ? maxTokens : Math.min(16384, Math.ceil(window / 4))) + Math.min(2048, Math.ceil(window / 32)) : null
     const budget = window ? Math.max(0, window - reserve) : Infinity
+    if (budget !== clipBudget) {
+      clips.clear()
+      clipBudget = budget
+    }
     const index = new Map()
+    let offloaded = 0
     for (const row of rows) {
       const edit = edits.get(row.id)
       row.note = edit?.note
-      const projected = clip(row, edit?.chars, row.note)
+      const auto = clips.has(row.id)
+      const projected = clip(row, auto ? clips.get(row.id) : edit?.chars, row.note, auto)
+      if (auto) offloaded++
       view[row.index] = projected
       index.set(row.id, { id: row.id, tool: row.tool, tokens: size(row.original), visible: size(projected),
-        mode: edit?.chars == null ? 'original' : edit.chars ? 'shortened' : 'dropped', summary: Boolean(row.note) })
+        mode: auto ? 'offloaded' : edit?.chars == null ? 'original' : edit.chars ? 'shortened' : 'dropped', summary: Boolean(row.note) })
     }
+    for (const id of clips.keys()) if (!index.has(id)) clips.delete(id)
     catalog = index
     originals = new Map(rows.map(row => [row.id, row.original]))
     // Soft estimate only: usage/cache belongs to the previous call. Reserve space
@@ -184,8 +204,15 @@ function createScope(key, db) {
     // new content by the prior compression ratio. Treat changed tools separately.
     const base = tokens(tools) + tokens(system)
     const fixed = base + view.reduce((n, m) => n + (m.role === 'tool' ? 0 : size(m)), 0)
-    const first = digest(JSON.stringify(messages[0] ?? null))
-    const adjustment = anchor?.first === first && fixed >= anchor.fixed ? anchor.adjustment : 0
+    // A compacted or replaced history must not borrow the old calibration.
+    // Hash only the immutable source prefix, not volatile meter lines.
+    const hash = createHash('sha256')
+    let adjustment = 0
+    for (let i = 0; i < messages.length; i++) {
+      hash.update(JSON.stringify(messages[i]))
+      if (i + 1 === anchor?.count && hash.copy().digest('hex') === anchor.signature) adjustment = anchor.adjustment
+    }
+    const signature = hash.digest('hex')
     let used = base + view.reduce((sum, m) => sum + size(m), 0) + adjustment
     const last = rows.at(-1)
     const showMeter = last?.index === messages.length - 1
@@ -193,29 +220,34 @@ function createScope(key, db) {
       if (!index.has(id)) stamps.delete(id)
       else if (!showMeter || id !== last.id) used += tokens(text(stamp))
     }
-    let offloaded = 0
     const handoff = rows.findLast(r => r.tool === 'orch_work')
     const protectedResult = row => row === handoff || row === last && (row.tool === 'context' || row.original.isError)
     // Avoid sacrificing a fresh decision or a requested page for an older log.
     // Small protected results remain even when the non-editable prefix alone
     // overflows: the caller must compact or stop instead of hiding the answer.
-    const candidates = used + 64 > budget ? [...rows.filter(r => !protectedResult(r)), ...rows.filter(protectedResult)] : []
-    const recent = new Set(rows.slice(-3))
+    // Prefer cutting one large, late result over mutating the start of a warm
+    // transcript. A single oversized new log can often fit as a useful preview
+    // without changing any earlier message. Small errors/notes are last resort.
+    const rank = r => protectedResult(r) ? 4 : clips.has(r.id) ? 3 : index.get(r.id).visible < 512 ? 2
+      : r === last && rows.length < 3 ? 1 : 0
+    const candidates = used + 64 > budget ? [...rows].reverse().sort((a, b) => rank(a) - rank(b)) : []
     for (const row of candidates) {
       if (used + (showMeter ? 64 : 0) <= budget) break
       const entry = index.get(row.id)
       if (entry.visible < 128 || entry.mode === 'dropped') continue
-      if (protectedResult(row) && entry.visible <= 1024) continue
-      // Keep small head/tail excerpts for recent results (tickets and exit
-      // status), even when that entails trimming a second oversized log.
-      const keep = protectedResult(row) ? 768 : recent.has(row) ? 96 : 0
-      let smaller = clip(row, Math.min(keep, edits.get(row.id)?.chars ?? keep), row.note, true)
+      if ((row === last && row.tool === 'context') || (protectedResult(row) && entry.visible <= 1024)) continue
+      const keep = protectedResult(row) ? 768 : 96
+      let chars = Math.min(keep, clips.get(row.id) ?? edits.get(row.id)?.chars ?? keep)
+      let smaller = clip(row, chars, row.note, true)
       // Preserve a useful excerpt of a single oversized fresh tool return when possible.
       if (row === last && entry.mode === 'original') {
         const room = budget - (used - entry.visible) - size(smaller) - 64
         if (room >= 128) {
           const excerpt = clip(row, Math.min(2048, room), row.note, true)
-          if (used - entry.visible + size(excerpt) + 64 <= budget) smaller = excerpt
+          if (used - entry.visible + size(excerpt) + 64 <= budget) {
+            smaller = excerpt
+            chars = Math.min(2048, room)
+          }
         }
       }
       const saved = entry.visible - size(smaller)
@@ -223,24 +255,36 @@ function createScope(key, db) {
       view[row.index] = smaller
       used -= saved
       entry.visible -= saved
+      if (!clips.has(row.id)) offloaded++
+      clips.set(row.id, chars)
       entry.mode = 'offloaded'
-      offloaded++
     }
     // Exhaust the optional previews before asking DSH for overflow recovery.
-    for (const row of recent) {
+    for (const row of candidates) {
       if (used + (showMeter ? 64 : 0) <= budget) break
       const entry = index.get(row.id)
       if (entry.mode !== 'offloaded' || protectedResult(row)) continue
       const marker = clip(row, 0, row.note, true)
       used -= entry.visible - size(marker)
+      clips.set(row.id, 0)
       entry.visible = size(marker)
       view[row.index] = marker
     }
-    if (showMeter) {
+    // Historical meter lines are optional. Never trigger native compaction
+    // solely to retain telemetry when the protected payload itself fits.
+    if (used > budget) {
+      for (const [id, stamp] of [...stamps].reverse()) {
+        if (showMeter && id === last.id) continue
+        stamps.delete(id)
+        used -= tokens(text(stamp))
+        if (used <= budget) break
+      }
+    }
+    if (showMeter && used + 64 <= budget) {
       const stamp = `[ctx ~${used}/${window ?? '?'} tok; free ~${window ? Math.max(0, budget - used - 64) : '?'}; prior cache ${cache ?? '?'}; offloaded ${offloaded}]`
       stamps.set(last.id, stamp)
       used += tokens(text(stamp))
-    }
+    } else if (showMeter) stamps.delete(last.id)
     // Retain old stamps when appending so the previous tool result remains an
     // identical prompt prefix. Do not retain payloads or rebuild old messages.
     for (const row of rows) {
@@ -249,25 +293,29 @@ function createScope(key, db) {
       const message = view[row.index]
       view[row.index] = { ...message, content: [...message.content, text(stamp)] }
     }
-    pending = { fixed, first, raw: used - adjustment }
+    pending = { fixed, signature, count: messages.length, raw: used - adjustment }
     meter = { estimated: true, used, window, reserve, adjustment, available: window ? Math.max(0, budget - used) : null,
       cache, offloaded, overBudget: used > budget }
     return view.some((m, i) => m !== messages[i]) ? view : messages
   }
   return { schema: contextSchema, project, execute, get meter() { return meter },
+    detach() {
+      const tail = map => [...map].slice(-256)
+      return { stamps: tail(stamps), clips: tail(clips), anchor, routeKey, clipBudget, cache }
+    },
     usage(sample) {
       const { inputTokens, cacheReadTokens, cacheWriteTokens = 0 } = sample ?? {}
       const total = inputTokens + (cacheReadTokens ?? 0) + cacheWriteTokens
       if (pending && positive(total)) {
-        const { fixed, first, raw } = pending
-        anchor = { fixed, first, adjustment: Math.max(-Math.floor(fixed * 0.25), total - raw) }
+        const { fixed, signature, count, raw } = pending
+        anchor = { signature, count, adjustment: Math.max(-Math.floor(fixed * 0.25), total - raw) }
       }
       cache = positive(total) && cacheReadTokens != null ? `${Math.round(100 * cacheReadTokens / total)}%` : null
     } }
 }
 
 export function createOrchContext({ root } = {}) {
-  const scopes = new Map()
+  const scopes = new Map(), recent = new Map()
   let db
   function scope(sessionId, role) {
     if (typeof sessionId !== 'string' || !sessionId || !['planner', 'executor'].includes(role)) throw new TypeError('Invalid Orch context identity')
@@ -283,13 +331,22 @@ export function createOrchContext({ root } = {}) {
         db.exec(`PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS edits(
           scope TEXT, id TEXT, chars INTEGER, note TEXT, PRIMARY KEY(scope,id))`)
       }
-      scopes.set(key, createScope(key, db))
+      scopes.set(key, createScope(key, db, recent.get(key)))
+      recent.delete(key)
     }
     return scopes.get(key)
   }
   return { scope,
-    disposeSession(id) { for (const role of ['planner', 'executor']) scopes.delete(`${role}:${digest(id)}`) },
-    dispose() { scopes.clear(); db?.close(); db = undefined } }
+    disposeSession(id) {
+      for (const role of ['planner', 'executor']) {
+        const key = role + ':' + digest(id)
+        if (!scopes.has(key)) continue
+        recent.set(key, scopes.get(key).detach())
+        scopes.delete(key)
+        if (recent.size > 64) recent.delete(recent.keys().next().value)
+      }
+    },
+    dispose() { recent.clear(); scopes.clear(); db?.close(); db = undefined } }
 }
 
 export function registerContextTool(ctx, host, role = 'planner') {

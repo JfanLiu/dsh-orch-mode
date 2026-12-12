@@ -102,10 +102,18 @@ test('orch-policy classifies write/command tools including MCP prefixes and defa
 
   const msgs1 = appendPolicyNotice([{ role: 'user', content: 'hi' }])
   assert.equal(msgs1.length, 2)
-  assert.equal(msgs1[1].role, 'system')
-  assert.equal(msgs1[1].content[0].text, POLICY_NOTICE)
+  assert.equal(msgs1[0].role, 'system')
+  assert.equal(msgs1[0].content[0].text, POLICY_NOTICE)
   const msgs2 = appendPolicyNotice(msgs1)
   assert.equal(msgs2.length, 2)
+  const sys = { role: 'system', content: 'agent prompt' }
+  const turn = [sys, { role: 'user', content: 'hi' }]
+  const base = appendPolicyNotice(turn)
+  const followup = appendPolicyNotice([...turn, { role: 'assistant', content: 'reply' }])
+  assert.deepEqual(followup.slice(0, base.length), base)
+  assert.equal(base[0], sys)
+  assert.equal(base[1].content[0].text, POLICY_NOTICE)
+  assert.equal(appendPolicyNotice(followup), followup)
 
   const dir = mkdtempSync(join(tmpdir(), 'orch-policy-'))
   try {
@@ -148,8 +156,8 @@ test('orch/policy RPC and llm/stream gate filter tools on a frozen request by re
     assert.equal(llm.sent.length, 1)
     const sent = llm.sent[0]
     assert.deepEqual(sent.tools.map(t => t.name), ['read', 'orch_work'])
-    assert.equal(sent.messages.at(-1).role, 'system')
-    assert.equal(sent.messages.at(-1).content[0].text, POLICY_NOTICE)
+    assert.equal(sent.messages[0].role, 'system')
+    assert.equal(sent.messages[0].content[0].text, POLICY_NOTICE)
     assert.equal(sent.sessionId, session.id)
     assert.equal(sent.provider, 'openai')
     assert.equal(sent.__orchPlannerManaged, undefined, 're-dispatch is guarded by AsyncLocalStorage, not a request marker')
@@ -163,7 +171,7 @@ test('orch/policy RPC and llm/stream gate filter tools on a frozen request by re
     assert.equal(speedChunks.at(-1).type, 'finish')
     assert.equal(llm.sent.length, 2)
     assert.deepEqual(llm.sent[1].tools.map(t => t.name), ['read', 'orch_work'])
-    assert.equal(llm.sent[1].messages.at(-1).content[0].text, POLICY_NOTICE)
+    assert.equal(llm.sent[1].messages[0].content[0].text, POLICY_NOTICE)
 
     // Switch session policy to full via RPC: nothing is gated and the pass-through is intact.
     const switched = await host.rpc('orch/policy', { sessionId: session.id, mode: 'full', scope: 'session' })
@@ -209,7 +217,7 @@ test('planner pool failover sees the gated tools and never mutates the frozen re
     assert.deepEqual(chunks.map(c => c.type), ['text-delta', 'finish'])
     assert.equal(llm.sent.length, 1)
     assert.deepEqual(llm.sent[0].tools.map(t => t.name), ['read'])
-    assert.equal(llm.sent[0].messages.at(-1).content[0].text, POLICY_NOTICE)
+    assert.equal(llm.sent[0].messages[0].content[0].text, POLICY_NOTICE)
     assert.equal(llm.sent[0].__orchPlannerManaged, true)
     assert.deepEqual(request.tools.map(t => t.name), ['read', 'write', 'pwsh'])
     assert.equal(request.messages.length, 1)
