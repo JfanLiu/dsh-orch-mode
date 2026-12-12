@@ -13,7 +13,10 @@ function client() {
     useRef: current => ({ current }), useState: v => [v, () => {}],
     useLayoutEffect() {}, useEffect() {}, useSyncExternalStore: (_, get) => get(),
   }
-  const jsx = (type, props, key) => ({ type, props, key })
+  const jsx = (type, props, key) => {
+    if (type === 'input') assert.ok(props.children == null, 'React #137: input must not receive children, even []')
+    return { type, props, key }
+  }
   vm.runInNewContext(src.replace('exports.apply = apply;', `exports.apply = apply;
     exports.test = { activityChildId, createChatLayer, chatEnter, ExecutorChat, OrchWorkCard,
       createOrchSession, TeamRoster, TeamEditor, showTeam, teamPayload, teamEfforts };`), {
@@ -24,6 +27,13 @@ function client() {
   const mod = spec.factory(id => id === 'react' ? ui : { jsx, jsxs: jsx })
   return { ...mod.test, apply: mod.apply, timers, ui }
 }
+test('add and rename render void inputs without React #137', () => {
+  const { TeamEditor } = client()
+  for (const action of ['add','rename']) {
+    const view = TeamEditor({ action, member: action === 'rename' ? { name: 'Blue' } : undefined, models: [], t: key => key })
+    assert.equal(view.props.children.filter(c => c?.type === 'input').length, action === 'add' ? 2 : 1)
+  }
+})
 const ok = value => ({ ok: true, value })
 const answer = (seq, text = `m${seq}`) => ({ seq, role: 'assistant', text })
 const history = (messages, data = {}) => ok({ messages, busy: false, ...data })

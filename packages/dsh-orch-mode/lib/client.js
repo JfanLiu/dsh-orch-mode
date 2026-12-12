@@ -1414,7 +1414,7 @@ window.__ModuleLoader__.load({
 			const submit = () => onSave(teamPayload(action, member, { name, duty, model, effort: efforts.length > 0 ? effort : undefined }));
 			const invalid = disabled || chooseName && (!name.trim() || name.trim() === member?.name)
 				|| action === 'remove' && (member.busy || member.id === 'main') || action === 'select' && !selected;
-			const input = (key, value, change, maxLength) => el('input', { className: 'dshOrchInput',
+			const input = (key, value, change, maxLength) => react_jsx_runtime.jsx('input', { className: 'dshOrchInput',
 				'aria-label': t(key), placeholder: t(key), value, maxLength, disabled, onChange: e => change(e.target.value),
 				onKeyDown: e => { if (chatEnter(e)) { e.preventDefault(); if (!invalid) submit(); } } });
 			return el('div', { className: 'dshOrchSeatConfirm' },
