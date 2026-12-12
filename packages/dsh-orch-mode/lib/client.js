@@ -28,15 +28,17 @@ window.__ModuleLoader__.load({
 				orchReadFailed: "Could not read this session’s Orchestrator models.",
 				orchRestart: "Reset executor memory",
 				orchRestartHint: "Start a fresh executor memory for {model}? The conversation and its usage history are kept.",
-				orchResetChanged: "Executor memory changed. Please confirm again.",
-				orchResetHint: "Switching to {model} starts a fresh executor context for this session. The existing conversation stays readable.",
-				orchResetConfirm: "Start fresh and switch",
+				orchResetChanged: "Session changed. Choose the model again.",
+				orchSwitchHint: "Native model changes retain history. Planner: next step. Executor: next safe step or next delegation. In-flight work continues.",
+				orchSwitchStep: "Executor selection saved for the next safe step.",
+				orchSwitchLater: "Executor selection saved for the next delegation.",
+				orchCacheCoverage: "{value} (reported {samples}/{calls})",
 				orchControlsLoading: "Checking model options…",
 				orchExecutorUnavailable: "The selected executor is unavailable. Select another model to continue.",
 				orchExchangeTitle: "Planner and executor exchange",
 				orchCardCalls: "{n} calls",
 				orchCardContext: "Context {used}/{window}",
-				orchCardCache: "{n}% cached",
+				orchCardCache: "Cache {n}",
 				orchCardArchive: "Show saved output",
 				orchCardRetry: "Retry loading output",
 				orchCardMore: "Read more",
@@ -148,15 +150,17 @@ window.__ModuleLoader__.load({
 				orchReadFailed: "未能读取本会话的编排模型配置。",
 				orchRestart: "重新开始执行记忆",
 				orchRestartHint: "为 {model} 重新开始本会话的执行记忆？已有对话和用量记录都会保留。",
-				orchResetChanged: "执行记忆已更新；请重新确认。",
-				orchResetHint: "切换到 {model} 会重新开始本会话的执行上下文。已有对话仍可查看。",
-				orchResetConfirm: "重新开始并切换",
+				orchResetChanged: "会话已变化，请重新选择模型。",
+				orchSwitchHint: "原生模型切换保留历史，不中断当前操作。编排从下一步生效；执行从下一安全步骤或下一次委派生效。",
+				orchSwitchStep: "执行模型已保存，从下一安全步骤生效。",
+				orchSwitchLater: "执行模型已保存，从下一次委派生效。",
+				orchCacheCoverage: "{value}（上报 {samples}/{calls}）",
 				orchControlsLoading: "正在读取模型支持的选项…",
 				orchExecutorUnavailable: "已选执行模型当前不可用，请选择其他模型继续。",
 				orchExchangeTitle: "编排与执行的往返",
 				orchCardCalls: "{n} 次调用",
 				orchCardContext: "上下文 {used}/{window}",
-				orchCardCache: "缓存命中 {n}%",
+				orchCardCache: "缓存命中 {n}",
 				orchCardArchive: "查看归档输出",
 				orchCardRetry: "重新加载输出",
 				orchCardMore: "继续读取",
@@ -347,7 +351,6 @@ window.__ModuleLoader__.load({
 				executorTools: 0
 			},
 			hasExecution: false,
-			resetRevision: null,
 			activeRole: null,
 			catalogStatus: [],
 			catalogLoading: false,
@@ -527,6 +530,7 @@ window.__ModuleLoader__.load({
 					plannerRoute,
 					models,
 					executorRoute,
+					executorSwitch: value.executorSwitch,
 					catalogStatus,
 					catalogLoading: value.catalogLoading === true || catalogStatus.some((item) => item.status === "loading"),
 					controlsLoading: value.controlsLoading === true,
@@ -544,7 +548,6 @@ window.__ModuleLoader__.load({
 					plannerPolicy,
 					toolStats,
 					hasExecution: value.hasExecution === true,
-					resetRevision: Number.isSafeInteger(value.resetRevision) && value.resetRevision >= 0 ? value.resetRevision : null,
 					executor,
 					selectionSaved: value.selectionSaved === true,
 					activeRole: running && (value.activeRole === "planner" || value.activeRole === "executor") ? value.activeRole : null,
@@ -645,8 +648,6 @@ window.__ModuleLoader__.load({
 					}, request.signal);
 					if (write !== request || !eligible()) return "stale";
 					if (!response?.ok) return {
-						"orch-reset-required": "reset-required",
-						"orch-reset-stale": "reconfirm",
 						"orch-busy": "busy"
 					}[response?.error?.code] ?? "failed";
 					const next = adopt(response.value);
@@ -669,20 +670,12 @@ window.__ModuleLoader__.load({
 					}
 				}
 			};
-			const select = async (model, expectedRevision) => {
-				const confirmReset = expectedRevision !== void 0;
+			const select = async (model) => {
 				if (!eligible() || write || !snapshot.enabled || snapshot.error) return "unavailable";
 				const candidate = snapshot.models.find((item) => item.id === model);
 				if (!candidate || !(candidate.roles ?? ["executor"]).includes("executor")) return "unavailable";
-				if (confirmReset && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)) return "reconfirm";
-				if (model === snapshot.executor && snapshot.selectionSaved && !confirmReset) return "ok";
-				return commit(ORCH_RPC.select, {
-					model,
-					...confirmReset ? {
-						confirmReset: true,
-						expectedRevision
-					} : {}
-				}, (next) => next.executor === model && next.selectionSaved);
+				if (model === snapshot.executor && snapshot.selectionSaved) return "ok";
+				return commit(ORCH_RPC.select, { model }, (next) => next.executor === model && next.selectionSaved);
 			};
 			const selectPlanner = async (payload) => {
 				if (!eligible() || write || !snapshot.enabled || snapshot.error) return "unavailable";
@@ -779,6 +772,10 @@ window.__ModuleLoader__.load({
 			};
 		}
 		const count = (x) => Number.isSafeInteger(x) && x >= 0;
+		function cacheCoverage(value, samples, calls, t) {
+			return count(calls) && calls > 0 && count(samples) && samples < calls
+				? fill(t("orchCacheCoverage"), { value, samples, calls }) : value;
+		}
 		function orchUsageReading(usage, locale) {
 			const full = new Intl.NumberFormat(locale), compact = new Intl.NumberFormat(locale, {
 				notation: "compact",
@@ -1310,7 +1307,6 @@ window.__ModuleLoader__.load({
 			const [open, setOpen] = (0, react.useState)(false);
 			const [expanded, setExpanded] = (0, react.useState)(null);
 			const [query, setQuery] = (0, react.useState)("");
-			const [pendingReset, setPendingReset] = (0, react.useState)(null);
 			const [saveError, setSaveError] = (0, react.useState)(null);
 			const rootRef = (0, react.useRef)(null);
 			(0, react.useEffect)(() => {
@@ -1367,11 +1363,10 @@ window.__ModuleLoader__.load({
 				}
 				if (res === "busy") setSaveError(tr("orchSettingsBusy"));
 				else if (res === "stale") setSaveError(tr("orchResetChanged"));
-				else if (res !== "reset-required" && res !== "reconfirm") setSaveError(tr(fallbackKey));
+				else setSaveError(tr(fallbackKey));
 				return false;
 			}
 			async function pick(row, item) {
-				setPendingReset(null);
 				setSaveError(null);
 				if (row.id === "planner-model") {
 					if (recordVerdict(item.kind === "external" ? await store.selectPlanner({
@@ -1404,12 +1399,7 @@ window.__ModuleLoader__.load({
 					return;
 				}
 				if (row.id === "executor-model") {
-					const res = await store.select(item.id);
-					if (res === "reset-required" || res === "reconfirm") setPendingReset({
-						id: item.id,
-						label: item.label
-					});
-					else if (recordVerdict(res, "orchSelectFailed")) setExpanded(null);
+					if (recordVerdict(await store.select(item.id), "orchSelectFailed")) setExpanded(null);
 					return;
 				}
 				if (row.id === "executor-effort") {
@@ -1438,15 +1428,6 @@ window.__ModuleLoader__.load({
 				if (!u || !(u.reported > 0)) return 0;
 				return (u.uncachedInput ?? 0) + (u.output ?? 0) + (u.cacheSamples > 0 ? u.cacheRead ?? 0 : 0) + (u.writeSamples > 0 ? u.cacheWrite ?? 0 : 0);
 			};
-			async function confirmReset() {
-				if (!pendingReset) return;
-				const target = pendingReset;
-				setPendingReset(null);
-				setSaveError(null);
-				const res = await store.select(target.id, state.resetRevision);
-				if (res === "reset-required" || res === "reconfirm") setPendingReset(target);
-				else if (recordVerdict(res, "orchSelectFailed")) setExpanded(null);
-			}
 			const errorMessage = saveError || (state.error ? tr("orchReadFailed") : null);
 			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 				className: "dshOrchModeSeat",
@@ -1460,7 +1441,6 @@ window.__ModuleLoader__.load({
 						setOpen((v) => !v);
 						setExpanded(null);
 						setQuery("");
-						setPendingReset(null);
 						setSaveError(null);
 					},
 					children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
@@ -1490,7 +1470,6 @@ window.__ModuleLoader__.load({
 									onClick: () => {
 										setExpanded(isOpen ? null : row.id);
 										setQuery("");
-										setPendingReset(null);
 									},
 									children: [
 										/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
@@ -1532,22 +1511,9 @@ window.__ModuleLoader__.load({
 								})]
 							}, row.id);
 						}),
-						pendingReset && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-							className: "dshOrchSeatConfirm",
-							children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", { children: fill(tr("orchResetHint"), { model: pendingReset.label }) }), /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-								className: "dshOrchSeatConfirmActions",
-								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-									type: "button",
-									className: "dshOrchButton",
-									onClick: confirmReset,
-									children: tr("orchResetConfirm")
-								}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("button", {
-									type: "button",
-									className: "dshOrchButton",
-									onClick: () => setPendingReset(null),
-									children: tr("cancel")
-								})]
-							})]
+						ready && (0, react_jsx_runtime.jsx)("div", {
+							className: "dshOrchSeatConfirm", role: "status",
+							children: tr(state.executorSwitch === "step" ? "orchSwitchStep" : state.executorSwitch === "delegation" ? "orchSwitchLater" : "orchSwitchHint")
 						}),
 						ready && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchPoolEditor, {
 							role: "planner",
@@ -1559,7 +1525,6 @@ window.__ModuleLoader__.load({
 							onToggle: () => {
 								setExpanded(expanded === "pool-planner" ? null : "pool-planner");
 								setQuery("");
-								setPendingReset(null);
 							},
 							onSave: savePool,
 							onReset: resetPool,
@@ -1575,7 +1540,6 @@ window.__ModuleLoader__.load({
 							onToggle: () => {
 								setExpanded(expanded === "pool-executor" ? null : "pool-executor");
 								setQuery("");
-								setPendingReset(null);
 							},
 							onSave: savePool,
 							onReset: resetPool,
@@ -1634,7 +1598,9 @@ window.__ModuleLoader__.load({
 									className: "dshOrchUsageMeta",
 									title: tr("orchUsageHint"),
 									children: [["planner", "orchPlanner"], ["executor", "orchExecutor"]].map(([role, labelKey]) => {
-										const { cache, total } = orchUsageReading(state.usage?.[role]);
+										const usage = state.usage?.[role];
+										const { cache: ratio, total } = orchUsageReading(usage);
+										const cache = cacheCoverage(ratio, usage?.cacheSamples, usage?.calls, tr);
 										return /* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", { children: fill(tr("orchUsageCompact"), {
 											role: tr(labelKey),
 											cache,
@@ -1916,7 +1882,10 @@ window.__ModuleLoader__.load({
 			let meter, start, model;
 			for (const event of events) {
 				if (event.kind === 'start') start = event.at;
-				if (event.kind === 'route' || event.kind === 'start') model = event.model;
+				if (event.kind === 'route' || event.kind === 'start') {
+					model = event.model;
+					if (meter) meter = { ...meter, contextTokens: undefined, contextWindow: undefined };
+				}
 				if (event.kind === 'meter') meter = event;
 				if (event.kind === 'compacted') rows.push(event);
 				if (event.kind !== 'action') continue;
@@ -1999,8 +1968,10 @@ window.__ModuleLoader__.load({
 			const from = finish?.start ?? start;
 			const stats = [fill(t('orchCardCalls'), { n: Math.max(calls, callCount) }),
 				meter?.tokens && `${cardNumber.format(meter.tokens)} tok`,
-				meter?.contextTokens && fill(t('orchCardContext'), { used: cardNumber.format(meter.contextTokens), window: meter.contextWindow ? cardNumber.format(meter.contextWindow) : '—' }),
-				Number.isFinite(meter?.cacheRatio) && fill(t('orchCardCache'), { n: Math.round(meter.cacheRatio * 100) })].filter(Boolean);
+				meter?.contextTokens && fill(t('orchCardContext'), { used: (meter.contextEstimated ? '≈' : '') + cardNumber.format(meter.contextTokens), window: meter.contextWindow ? cardNumber.format(meter.contextWindow) : '—' }),
+				meter?.usageCalls > 0 && fill(t('orchCardCache'), { n: cacheCoverage(
+					meter.cacheSamples > 0 && Number.isFinite(meter.cacheRatio) ? `${Math.round(meter.cacheRatio * 100)}%` : '—',
+					meter.cacheSamples, meter.usageCalls, t) })].filter(Boolean);
 			const reply = !running && (result?.status === 'running' ? finish?.text : result?.text || finish?.text);
 			const refs = [...new Set([result?.evidence, ...(Array.isArray(result?.refs) ? result.refs : []), result?.refsRange].filter(Boolean))];
 			const lastFailure = failed && rows.findLast(row => row.phase === 'failed');

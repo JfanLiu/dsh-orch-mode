@@ -15,8 +15,13 @@ class Mock extends LlmAdapter {
   executorCalls = 0
   child = null
   failures = []
-  async listModels() { return [await this.resolveModel()] }
-  async resolveModel() { return { provider, id: model, name: model, context: { contextWindow: 262144 }, defaultMaxTokens: 4096 } }
+  async listModels() { return Promise.all([model, 'planner-b', 'executor-b'].map(id => this.resolveModel(provider, id))) }
+  async resolveModel(_, id) { return { provider, id, name: id, context: { contextWindow: id === 'executor-b' ? 65536 : 262144 }, defaultMaxTokens: 4096 } }
+  async select(role, target) {
+    const result = await this.host.rpc('orch/select', { role, sessionId: parent, enabled: false, model: `llm:${provider}/${target}` })
+    assert.ok(result.ok, JSON.stringify(result.error))
+    return result.value
+  }
   respond(req) {
     const tools = req.tools?.map(t => t.name) ?? []
     const previous = req.messages.filter(m => m.role === 'tool').at(-1)
@@ -53,6 +58,22 @@ class Mock extends LlmAdapter {
   }
   async *stream(req) {
     try {
+      if (!req.purpose) {
+        const planner = req.sessionId === parent
+        const n = planner ? this.plannerCalls : this.executorCalls
+        const expected = planner ? (n === 1 ? 'planner-b' : model) : (n === 1 ? 'executor-b' : model)
+        assert.equal(req.model, expected)
+        assert.equal(this.ctx.sessions.get(req.sessionId).requestHeader().config.model, expected)
+        if (!planner && n === 0) {
+          // In-flight: selecting either role leaves the current request and the other role intact.
+          const p = await this.select('planner', 'planner-b')
+          assert.equal(p.executorRoute.model, model)
+          const e = await this.select('executor', 'executor-b')
+          assert.equal(e.planner.model, 'planner-b')
+          assert.equal(e.executorSwitch, 'step')
+          assert.equal(req.model, model)
+        }
+      }
       const block = req.purpose ? say('test') : this.respond(req)
       yield { type: 'block-start', index: 0, blockType: block.type }
       yield block.type === 'text' ? { type: 'text-delta', index: 0, text: block.text }
@@ -65,12 +86,17 @@ class Mock extends LlmAdapter {
 }
 async function run(ctx, adapter) {
   await ctx.get('loader')?.await()
-  assert.ok(ctx.get('dshOrchMode'), 'Orch host did not mount')
+  adapter.ctx = ctx
+  adapter.host = ctx.get('dshOrchMode')
+  assert.ok(adapter.host, 'Orch host did not mount')
   const { agent } = await ctx.agents.create({ sessionId: parent, meta: { cwd: process.cwd(), agentPreset: 'orchestrator' },
     agentOptions: { provider, model }, setup: async agentCtx => { await ctx.agentPresets.mount(agentCtx, 'orchestrator') } })
   await agent.whenIdle()
   for (const turn of [1, 2]) {
     if (turn === 2) {
+      const p = await adapter.select('planner', model)
+      assert.equal(p.executorRoute.model, 'executor-b')
+      await adapter.select('executor', model)
       const changed = await ctx.get('dshOrchMode').rpc('orch/policy', { sessionId: parent, scope: 'session', mode: 'full' })
       assert.ok(changed.ok, JSON.stringify(changed.error))
     }
@@ -88,7 +114,10 @@ async function run(ctx, adapter) {
   const shell = events.filter(e => e.kind === 'action' && ['bash', 'pwsh'].includes(e.tool))
   assert.deepEqual(shell.map(e => e.phase), ['started', 'succeeded'])
   assert.equal(shell[1].output.trim(), secret)
-  assert.ok(events.some(e => e.kind === 'meter' && e.tokens === 1640 && e.contextWindow === 262144))
+  assert.ok(events.some(e => e.kind === 'meter' && e.tokens === 1640 && e.contextTokens === 800 && e.contextWindow === 65536))
+  assert.deepEqual(events.filter(e => e.kind === 'route').map(e => e.model), [model, 'executor-b'])
+  assert.equal(events.at(-1).model, 'executor-b')
+  console.log('ORCH_NATIVE_SWITCH_OK')
   assert.equal(events.at(-1).status, 'completed')
   console.log('ACTIVITY_OK', shell[1].tool, '1640 tokens')
   await ctx.sessions.flush(agent.session)

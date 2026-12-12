@@ -72,6 +72,7 @@ export function openActivityLog(db, scrub) {
       const actions = new Map(), requests = new Set()
       const start = Date.now()
       let tokens = 0, cached = 0, denominator = 0, contextTokens, contextWindow, route = model
+      let cacheSamples = 0, usageCalls = 0, actualInput
       const emit = event => append(callId, event)
       emit({ kind: 'start', model: text(model) })
       running.add(callId)
@@ -93,22 +94,25 @@ export function openActivityLog(db, scrub) {
               before: valid(e.beforeTokens) ? e.beforeTokens : undefined, after: valid(e.afterTokens) ? e.afterTokens : undefined })
           } else if (e.type === 'route') {
             route = e.model
+            contextWindow = contextTokens = actualInput = undefined
             emit({ kind: 'route', model: text(route) })
           } else if (e.type === 'meter' || e.type === 'usage') {
             if (e.type === 'usage') {
               const u = e.usage
-              if (!valid(u?.inputTokens) || !valid(u.outputTokens) || (e.requestId && requests.has(e.requestId))) return
+              if (e.requestId && requests.has(e.requestId)) return
               if (e.requestId) requests.add(e.requestId)
-              const read = valid(u.cacheReadTokens) ? u.cacheReadTokens : 0
-              const input = u.inputTokens + read + (valid(u.cacheWriteTokens) ? u.cacheWriteTokens : 0)
-              if (!input && !u.outputTokens) return
-              tokens += input + u.outputTokens
-              if (valid(u.cacheReadTokens)) { cached += read; denominator += input }
-              if (e.operation === 'model' && input) contextTokens = input
+              usageCalls++
+              const read = valid(u?.cacheReadTokens) ? u.cacheReadTokens : 0
+              const input = valid(u?.inputTokens) ? u.inputTokens + read + (valid(u.cacheWriteTokens) ? u.cacheWriteTokens : 0) : 0
+              if (valid(u?.outputTokens)) tokens += input + u.outputTokens
+              if (input && valid(u.cacheReadTokens)) { cacheSamples++; cached += read; denominator += input }
+              if (e.operation === 'model') actualInput = contextTokens = input || undefined
             }
-            if (valid(e.contextTokens)) contextTokens = e.contextTokens
+            if (!actualInput && valid(e.contextTokens)) contextTokens = e.contextTokens
             if (valid(e.contextWindow)) contextWindow = e.contextWindow
-            emit({ kind: 'meter', tokens: tokens || undefined, contextTokens, contextWindow, cacheRatio: denominator ? cached / denominator : undefined })
+            emit({ kind: 'meter', tokens: tokens || undefined, contextTokens, contextWindow,
+              contextEstimated: !!contextTokens && !actualInput, usageCalls, cacheSamples,
+              cacheRatio: denominator ? cached / denominator : undefined })
           }
         },
         // Retain the small legacy handoff; the card never uses this as its log.

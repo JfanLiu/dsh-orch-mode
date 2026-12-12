@@ -48,7 +48,7 @@ export function usageSample(raw) {
   s.cacheRead = read
   s.cacheWrite = write
   s.writeSamples = count(raw.cacheWriteTokens) ? 1 : 0
-  if (count(raw.cacheReadTokens)) {
+  if (count(raw.cacheReadTokens) && s.uncachedInput + read + write > 0) {
     s.cacheSamples = 1
     s.cacheDenominator = s.uncachedInput + s.cacheRead + s.cacheWrite
   }

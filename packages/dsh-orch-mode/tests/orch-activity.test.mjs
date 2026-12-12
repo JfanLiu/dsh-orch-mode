@@ -19,11 +19,77 @@ function temp(t, release) {
 function cardModel() {
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   let spec
-  vm.runInNewContext(source.replace('exports.apply = apply;', 'exports.model = { cardRows, cardView, callArgs, orchExchangeDefinition };'), {
+  vm.runInNewContext(source.replace('exports.apply = apply;', 'exports.model = { cardRows, cardView, callArgs, orchExchangeDefinition, cacheCoverage, orchUsageReading };'), {
     window: { __ModuleLoader__: { load: s => { spec = s } } },
   })
   return spec.factory(() => ({})).model
 }
+
+test('cache coverage distinguishes absent reports, explicit zero, duplicate usage and estimated context', async t => {
+  const db = openOrchStore(temp(t), 'cache')
+  try {
+    const card = db.activity.begin('test', 'a')
+    const usage = (requestId, usage) => {
+      const event = { type: 'usage', operation: 'model', requestId, usage }
+      card.record(event)
+      db.record(event)
+    }
+    usage('1', undefined)
+    card.record({ type: 'meter', contextWindow: 8192, contextTokens: 555 })
+    usage('2', { inputTokens: 10, outputTokens: 20 })
+    usage('3', { inputTokens: 50, outputTokens: 10, cacheReadTokens: 0 })
+    usage('3', { inputTokens: 50, outputTokens: 10, cacheReadTokens: 0 })
+    usage('4', { inputTokens: 10, outputTokens: 20, cacheReadTokens: 30, cacheWriteTokens: 10 })
+    card.record({ type: 'meter', contextWindow: 8192, contextTokens: 999 })
+    card.finish({ status: 'completed' })
+    const meters = (await db.activity.read({ callId: 'test' })).events.filter(e => e.kind === 'meter')
+    assert.equal(meters.length, 6)
+    assert.equal(meters[1].contextEstimated, true)
+    assert.equal(meters[2].cacheRatio, undefined)
+    assert.equal(meters[3].cacheRatio, 0)
+    const last = meters.at(-1)
+    assert.equal(last.contextTokens, 50)
+    assert.equal(last.contextEstimated, false)
+    assert.equal(last.cacheRatio, 0.3)
+    assert.equal(last.cacheSamples, 2)
+    assert.equal(last.usageCalls, 4)
+    const { orchUsageReading, cacheCoverage } = cardModel()
+    const u = db.totals().executor
+    const t = () => '{value} ({samples}/{calls})'
+    assert.equal(cacheCoverage(orchUsageReading(u, 'en').cache, u.cacheSamples, u.calls, t), '30% (2/4)')
+    assert.equal(cacheCoverage('—', 0, 4, t), '— (0/4)')
+    assert.equal(cacheCoverage('0%', 4, 4, t), '0%')
+  } finally { db.close() }
+})
+
+test('switch without live selection falls back to next delegation and retains the child/cursor', async t => {
+  const session = { id: 's', header: { agentPreset: 'orchestrator' }, events: () => [], seq: 1 }
+  const agent = { session, model: { current: () => ({ provider: 'local', model: 'a' }) } }
+  const services = { sessions: new Map([['s', session]]), agents: new Map([['s', agent]]),
+    llm: { listProviders: () => [{ id: 'local' }], listModels: async () => [{ id: 'a' }, { id: 'b' }] } }
+  const host = createOrchHost({ ctx: { get: k => services[k] }, root: temp(t, () => host.dispose()) })
+  const run = (callId, runExecutor) => host.run({ args: { mode: 'consult', instruction: 'continue' },
+    toolContext: { callId, agent, signal: new AbortController().signal }, runExecutor })
+  const result = { role: 'executor', status: 'completed', text: 'ok', toolCalls: 0, iterations: 1 }
+  await run('a', async ({ store, bindExecutor }) => {
+    store.setChild('child')
+    store.setHuman(22)
+    const unbind = bindExecutor({ model: { select() { throw Error('closing') } } })
+    const payload = { role: 'executor', sessionId: 's', model: 'llm:local/b' }
+    const switched = await host.rpc('orch/select', payload)
+    assert.equal(switched.value.executorSwitch, 'delegation')
+    assert.equal(switched.value.planner.model, 'a')
+    assert.equal((await host.rpc('orch/select', { ...payload, confirmReset: true })).error.code, 'orch-busy')
+    unbind()
+    return result
+  })
+  await run('b', ({ model, store }) => {
+    assert.equal(model, 'b')
+    assert.equal(store.getChild(), 'child')
+    assert.equal(store.getHuman(), 22)
+    return result
+  })
+})
 
 test('F3: private records are excluded and all action pairs survive paging, reset and reopen', async t => {
   let db

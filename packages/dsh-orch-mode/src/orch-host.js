@@ -25,6 +25,15 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
   const policyDefaults = createPolicyDefaults(root)
   const stores = new Map(), sessionsBusy = new Map(), plannerRunning = new WeakSet(), detachedTasks = new Map()
   const meter = createPlannerMeter(), execution = new AsyncLocalStorage()
+  // Bound only for the lifetime of a native child. A selection belongs to a
+  // delegation, not a route: a late pool success must not undo a manual pick.
+  const liveChildren = new WeakMap(), manualPicks = new WeakMap(), pendingPlanner = new WeakMap()
+  const sameRoute = (a, b) => a?.provider === b?.provider && a?.model === b?.model
+  function applyPick(child, pick) {
+    if (!child || !pick?.selection) return false
+    try { child.model.select(pick.selection); return true }
+    catch { return false } // Disposed or closing: persisted route applies at the next delegation.
+  }
   const service = ctx.get?.('llm')
   const directory = createExecutorCatalog(() => service)
   const capabilities = new Map()
@@ -169,8 +178,9 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (!attached(session) || !agent || agent.id !== session.id || session.header?.parentSession) return null
     const db = storeFor(session), pool = effectivePool(db, 'planner').entries
     if (!pool.length) return null
+    if (sameRoute(pendingPlanner.get(session), request)) pendingPlanner.delete(session)
     const external = roleService()?.planner?.view?.(session.id)
-    const route = external?.enabled && external.model ? { provider: catalog().find(m => m.external && m.model === external.model)?.provider, model: external.model } : plannerRouteOf(session, agent)
+    const route = external?.enabled && external.model ? { provider: catalog().find(m => m.external && m.model === external.model)?.provider, model: external.model } : request.provider && request.model ? request : plannerRouteOf(session, agent)
     return { session, agent, db, pool, activeId: route.provider && route.model ? executorId(route.provider, route.model) : null, catalog: catalog() }
   }
   const plannerSpeedMode = request => {
@@ -184,6 +194,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
   }
   async function syncPlanner(session, agent, candidate, list = catalog()) {
     const route = executorRoute(candidate.id), external = list.find(m => m.id === candidate.id && m.external)
+    if (pendingPlanner.has(session)) return
     const planner = roleService()?.planner
     const effort = candidate.reasoningEffort
     if (external) {
@@ -192,7 +203,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     } else {
       if (typeof agent?.model?.select !== 'function') throw fault('unavailable', 'Native planner selection is unavailable')
       await planner?.syncRoute?.(session.id, { enabled: false })
-      agent.model.select({ ...route, ...(effort ? { reasoningEffort: effort } : {}) })
+      if (!pendingPlanner.has(session)) agent.model.select({ ...route, ...(effort ? { reasoningEffort: effort } : {}) })
     }
   }
 
@@ -216,6 +227,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       plannerRoute: externalPlanner(session, list),
       executor: picked,
       executorRoute: executor,
+      executorSwitch: manualPicks.get(sessionsBusy.get(session.id))?.boundary ?? null,
       selectionSaved: Boolean(picked && db.selection() === picked),
       controls: { planner: controlsFor(db, 'planner', planner, list), executor: controlsFor(db, 'executor', executor, list) },
       models: list.map(m => ({
@@ -255,7 +267,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (!target || (target.external && !(target.roles ?? ['executor']).includes('executor'))) {
       throw fault('invalid-input', 'The selected execution model is not in the current directory')
     }
-    if (sessionsBusy.has(session.id)) throw fault('orch-busy', 'Wait for the current execution to finish')
+    const controller = sessionsBusy.get(session.id)
+    if (controller && confirmReset) throw fault('orch-busy', 'Wait for the current execution to finish')
     const current = selection(db, list, session, agent), to = executorRoute(model)
     const reset = confirmReset === true && model === current && db.hasExecution(to)
     if (confirmReset === true && expectedRevision !== db.revision()) {
@@ -263,6 +276,12 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     }
     if (model !== db.selection() || reset) db.select(model, reset, expectedRevision, to)
     db.clearRouteHealth('executor', model)
+    if (controller && !controller.signal.aborted) {
+      const { reasoningEffort } = db.options('executor', to.provider, to.model)
+      const pick = { selection: target.external ? null : { ...to, ...(reasoningEffort ? { reasoningEffort } : {}) } }
+      pick.boundary = applyPick(liveChildren.get(controller), pick) ? 'step' : 'delegation'
+      manualPicks.set(controller, pick)
+    }
     if (reset) { db.bumpRouteEpoch(to); stopWorkers(session.id, to) }
   }
 
@@ -327,6 +346,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     }
     if (next) {
       agent.model.select(next)
+      if (agent.status && agent.status !== 'idle') pendingPlanner.set(session, next)
       db.clearRouteHealth('planner', executorId(next.provider, next.model))
       if (previousExecutor && !db.selection() && selection(db, list, session, agent) !== previousExecutor) {
         db.select(previousExecutor, false, undefined, executorRoute(previousExecutor))
@@ -425,6 +445,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     observe(session, event) {
       if (!attached(session)) return
       if (event.type === 'step/start') plannerRunning.add(session)
+      if (event.type === 'turn/end') pendingPlanner.delete(session)
       if (['assistant/attempt', 'assistant/message', 'tool/call', 'turn/end', 'step/end'].includes(event.type)) plannerRunning.delete(session)
     },
     async rpc(endpoint, payload, signal) {
@@ -696,7 +717,23 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           ...(Object.hasOwn(candidate, 'reasoningEffort') ? { reasoningEffort: candidate.reasoningEffort } : {}),
           ...(Object.hasOwn(candidate, 'speedMode') ? { speedMode: candidate.speedMode } : {}),
         }
+        let actual = route
         const request = {
+          bindExecutor(child) {
+            liveChildren.set(controller, child)
+            return () => {
+              liveChildren.delete(controller)
+              const pick = manualPicks.get(controller)
+              if (pick?.boundary) pick.boundary = 'delegation'
+            }
+          },
+          onExecutorHeader(config) {
+            if (!config?.provider || !config.model) return
+            if (!sameRoute(actual, config)) card?.record({ type: 'route', model: config.model })
+            actual = { provider: config.provider, model: config.model }
+            const pick = manualPicks.get(controller)
+            if (sameRoute(pick?.selection, actual)) pick.boundary = null
+          },
           ctx: context, agent, model, provider, mode, instruction: candidateInstruction, history, limits, access, routeEpoch: db.routeEpoch(route),
           onLimit: args.on_limit === 'stop' ? 'stop' : 'report',
           ...(opts.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
@@ -716,7 +753,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         if (Number.isSafeInteger(result.toolCalls) && result.toolCalls > 0) {
           db.bumpPlannerStat('executorTools', result.toolCalls)
         }
-        if (pool.length && result.status === 'error') {
+        if (actual !== route) Object.assign(result, actual)
+        if (pool.length && result.status === 'error' && !manualPicks.has(controller)) {
           const failure = classifyFailure(raw)
           attempts.push({ id: candidate.id, failureKind: failure.kind, code: failure.code, reason: failure.message })
           if (failure.failoverEligible && !execSignal?.aborted) {
@@ -727,8 +765,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         }
         let failover
         if (['completed', 'limited', 'proposed'].includes(result.status)) {
-          if (result.iterations > 0) db.markExecutionSeen(candidate.id)
-          if (candidate.id !== picked) {
+          if (result.iterations > 0) db.markExecutionSeen(executorId(actual.provider, actual.model))
+          if (candidate.id !== picked && !manualPicks.has(controller)) {
             db.select(candidate.id, false, undefined, route)
             failover = { from: picked, to: candidate.id, reason: lastFailure?.message ?? 'Active route unavailable', failureKind: lastFailure?.kind ?? 'unavailable', attempts: [...attempts, { id: candidate.id, status: result.status }] }
             db.setFailover('executor', { ...failover, at: Date.now() })
