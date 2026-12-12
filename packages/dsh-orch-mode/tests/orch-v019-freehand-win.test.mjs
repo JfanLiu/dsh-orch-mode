@@ -441,6 +441,7 @@ test('v0.1.9 Windows adaptive POSIX bash rejects WSL System32 stub, switches Git
   const lease = await prepareAsyncToolContext({
     agent,
     toolContext,
+    runtime: rt,
     allowedTools: ['bash'],
     access: 'workspace',
     mode: 'autonomous',

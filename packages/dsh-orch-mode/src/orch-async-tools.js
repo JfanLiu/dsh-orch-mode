@@ -42,7 +42,7 @@ function taskContext({ agent, agents, boundary, owned, admitted, callId, signal 
   return Object.freeze({ toolContext: Object.freeze({ agent, callId, toolSet, signal: taskSignal }), dispose })
 }
 
-export async function prepareAsyncToolContext({ agent, toolContext, allowedTools, access, mode = 'autonomous', signal, modelSelection }) {
+export async function prepareAsyncToolContext({ agent, toolContext, allowedTools, access, mode = 'autonomous', signal, modelSelection, runtime }) {
   const outerSet = toolContext?.toolSet
   if (!signal || signal === toolContext?.signal || toolContext?.agent !== agent || !outerSet || !agent?.session) {
     throw fault('unavailable', 'Detached execution needs a live planner step and its own cancellation signal.')
@@ -56,7 +56,7 @@ export async function prepareAsyncToolContext({ agent, toolContext, allowedTools
   const submission = AbortSignal.any([signal, toolContext.signal].filter(Boolean))
   throwIfAborted(submission)
   const boundary = sandboxBoundary(realm, agent.session)
-  const original = operatorBox({ agent, toolContext, allowedTools, access, mode, signal: submission })
+  const original = operatorBox({ agent, toolContext, allowedTools, access, mode, signal: submission, runtime })
   const admitted = new Map()
   const isSynthetic = name => SYNTHETIC_OPERATORS.has(name) || (name === 'bash' && !registry.executable('bash', agent, outerSet))
   for (const { name } of original.schemas()) {

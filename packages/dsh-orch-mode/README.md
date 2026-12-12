@@ -1,12 +1,20 @@
 # Orch mode for DeepSeek Harness
 
-A two-model conversation preset for DSH `0.2.2-rc.5`. Choose Orchestrator and then select a planner and an executor independently in the Orch model menu. The planner sets the goal and verifies the handoff; the executor chooses the approach and runs the admitted tools. The menu reports usage separately for each role.
+## 0.2.0-dev.0 · DSH 0.3
 
-Changing executors transfers a bounded selection of the current session's locally recorded delegation briefs, tool evidence and replies, not private model reasoning or provider replay state. Same-model continuation does not resend that history each turn. Missing usage data is shown as a dash.
+面向 DSH `>=0.3.0-rc.1 <0.4.0-0`，在 `0.3.0-rc.1`、Node 24.22.3 上验证。使用独立测试 profile 安装本地 tgz，选择 Orchestrator。不要在 0.2.x 上豁免版本检查。以下说明适用于原生 DSH 模型，不包含旧版 ACP 扩展。
 
-DSH providers work without another bundle. To use Antigravity in either role, separately install and configure `dsh-antigravity-acp`. No Codex subscription plugin or local build is required.
+- Planner 负责用户意图、决策、验收和最终回复。默认只读；全局或会话设为 Full 后，可在 DSH 本身允许的范围内使用 shell 和编辑工具。
+- `orch_work({instruction: '…'})` 向固定 Executor 发送任务或答复。两者共用原生 Agent Runtime，但各自有独立持久会话。Executor 收到新增用户原文和本次指令，保留自己的工具历史，不接收整份 Planner 记录。切换原生模型仍沿用同一子会话；重置会解绑它，不会抹除本地历史证据。
+- Executor 只用前台 shell 和 `context`。通过当前 DSH 步骤执行，Windows 在允许时选 Git Bash 或 BusyBox，否则用 PowerShell。命令输入输出可能持久保存在本机，请勿在命令中嵌入密钥。
+- 执行卡默认显示最近三步，展开可查看历史、命令和输出，成功后自动收拢。Planner 用 `orch_memory` 按需回查证据，不自动接收工具日志。
+- `context` 支持 inspect、shorten、drop、summary、restore，目标仅限本角色已完成的工具返回。改变早期内容可能使前缀缓存失效。上下文水位是估算；临界时缩减工具结果，保留 DSH 原生压缩兜底。原生压缩后已移出请求的记录不保证可通过 restore 复原。
 
-Native DSH and ACP planners can call `read`, `glob`, and `grep` directly under normal DSH permissions. File edits, writes, and shell commands still go through `orch_work`.
+开发验证：在包目录执行 `npm run build`、`npm test`、`npm run test:integration`。集成测试隔离用户目录，模拟模型、运行真实 shell，不需要 API key。
+
+---
+
+以下是旧分支历史记录；多模式委派、批处理、外部 MCP 与旧压缩器不是本版原生执行接口。
 
 ## 0.1.9（Orch + Freehand 深度融合版）
 

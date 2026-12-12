@@ -90,8 +90,8 @@
               searchTimeoutMs: 60000
           - id: present
             name: '@deepseek-ai/dsh-tool-present'
-          - id: tool-office
-            name: '@deepseek-ai/dsh-tool-office'
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
           - id: compaction
             name: cordis:group
             group: true
@@ -99,8 +99,8 @@
               compaction: true
               toolResultPruner: true
             config:
-              - id: orch-compact
-                name: dsh-orch-mode/orch-compact
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
               - id: command-compact
                 name: '@deepseek-ai/dsh-command-compact'
               - id: tool-result-pruner
