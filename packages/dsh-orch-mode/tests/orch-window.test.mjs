@@ -60,6 +60,23 @@ test('short decision and bounded retrieval survive; never send a known impossibl
   assert.equal(chunk.reason.failure.code, CONTEXT_WINDOW_EXCEEDED_CODE)
 })
 
+test('stateful context belongs to the current route, not the parent, child or session history',async t=>{
+  const context=setup(t), host={context,attached:()=>true,executorSessions:new Set(['child'])}
+  const sessions=new Map([['parent',{}],['child',{header:{parentSession:'parent'}}]])
+  const llm={resolveModelInfo:async()=>({context:{contextWindow:budget.contextWindow}})}
+  const handler=withOrchContext({sessions,llm},host)
+  const check=async (sessionId,provider)=>{
+    const messages=[msg('user','X'.repeat(30000))]
+    const req={sessionId,...budget,provider,messages}
+    const [chunk]=await Array.fromAsync(handler(req,()=>[{type:'remote-received'}]))
+    return chunk.reason?.failure?.code ?? chunk.type
+  }
+  for(const [a,b] of [['parent','child'],['child','parent']]) {
+    assert.deepEqual(await Promise.all([check(a,'antigravity-acp'),check(b,'openai-codex')]),['remote-received',CONTEXT_WINDOW_EXCEEDED_CODE])
+    assert.equal(await check(a,'xm'),CONTEXT_WINDOW_EXCEEDED_CODE)
+  }
+})
+
 test('switch price anchor and usage on route change, retain edits and same-role pages', t => {
   const mem = setup(t).scope('x', 'executor')
   const messages = [msg('user', 'test'), ...pair('a', 'pwsh', 'abc😀def')]

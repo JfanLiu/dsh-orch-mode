@@ -141,6 +141,49 @@ class Mock extends LlmAdapter {
     } catch (error) { this.failures.push(error); throw error }
   }
 }
+// Isolated real DSH step loop, synthetic long history, no network traffic.
+const remote='antigravity-acp', api='orch-test-api'
+class Pressure extends LlmAdapter {
+  requests=[]
+  async listModels(){return [await this.resolveModel(remote,'test'),await this.resolveModel(api,'test')]}
+  async resolveModel(provider,id){return {provider,id,name:id,context:{contextWindow:131072},defaultMaxTokens:4096}}
+  async *stream(req){
+    this.requests.push([req.provider,req.purpose ?? 'chat'])
+    const block=say(req.purpose ? 'Retain test objective.' : 'ok')
+    yield {type:'block-start',index:0,blockType:'text'}
+    yield {type:'text-delta',index:0,text:block.text}
+    yield {type:'block-end',index:0,block}
+    yield {type:'finish',reason:{kind:'stop'}}
+  }
+}
+async function pressureTest(ctx,adapter){
+  const {agent}=await ctx.agents.create({sessionId:'session-orch-pressure',meta:{cwd:process.cwd(),agentPreset:'orchestrator'},agentOptions:{provider:remote,model:'test'},setup:async c=>{await ctx.agentPresets.mount(c,'orchestrator')}})
+  await agent.whenIdle()
+  const turn=async text=>{agent.followup(createUserMessage({content:[say(text)],source:{kind:'user'}}));await agent.whenIdle()}
+  for(let n=0;n<5;n++) await turn('length test '+n+' '+('abcdef ghijkl mnopqr '.repeat(4000)))
+  assert.equal(adapter.requests.filter(([p,k])=>p===remote && k==='chat').length,5,JSON.stringify(adapter.requests))
+  assert.ok(!adapter.requests.some(([,k])=>k==='compaction'))
+  agent.model.select({provider:api,model:'test'})
+  await turn('switch out')
+  assert.ok(adapter.requests.some(([p,k])=>p===api && k==='compaction'),JSON.stringify(adapter.requests))
+  assert.deepEqual(adapter.requests.at(-1),[api,'chat'])
+  agent.model.select({provider:remote,model:'test'})
+  await turn('switch back')
+  assert.deepEqual(adapter.requests.at(-1),[remote,'chat'])
+  assert.ok(!adapter.requests.some(([p,k])=>p===remote && k==='compaction'))
+  const childId='session-orch-pressure-child'
+  const child=await ctx.agents.create({sessionId:childId,meta:{parentSession:agent.id,origin:'subagent',delegationDepth:1,cwd:process.cwd()},agentOptions:{provider:remote,model:'test'},setup:async c=>{c.tools.restrict({allow:[]})}})
+  adapter.host.executorSessions.add(childId)
+  try {
+    const index=adapter.requests.length
+    for(let n=0;n<5;n++) {
+      child.agent.followup(createUserMessage({content:[say('child '+n+' '+('abcdef ghijkl mnopqr '.repeat(4000)))],source:{kind:'user'}}))
+      await child.agent.whenIdle()
+    }
+    assert.deepEqual(adapter.requests.slice(index),Array.from({length:5},()=>[remote,'chat']))
+  } finally {adapter.host.executorSessions.delete(childId)}
+  console.log('ORCH_ACP_PRESSURE_OK')
+}
 async function run(ctx, adapter) {
   await ctx.get('loader')?.await()
   adapter.ctx = ctx
@@ -267,5 +310,8 @@ export function apply(ctx) {
   const adapter = new Mock()
   ctx.llm.registerAdapter([provider], adapter)
   ctx.on('agent/error', ({ error }) => console.error('agent/error', error))
-  void run(ctx, adapter).then(() => exit(0), error => { console.error(error); exit(1) })
+  const pressure=new Pressure()
+  Object.defineProperty(pressure,'host',{get:()=>adapter.host})
+  ctx.llm.registerAdapter([remote,api],pressure)
+  void run(ctx, adapter).then(()=>pressureTest(ctx,pressure)).then(() => exit(0), error => { console.error(error); exit(1) })
 }

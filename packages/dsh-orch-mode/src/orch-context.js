@@ -363,6 +363,7 @@ export function registerContextTool(ctx, host, role = 'planner') {
 // DSH 0.3 freezes requests and next() takes no replacement. Compose with the
 // existing pool once. Its own policy reissue spreads this request marker; a
 // direct reissue also skips both layers. Never suppress unrelated sessions.
+import { managesOwnContext } from './orch-context-policy.js'
 export function withOrchContext(ctx, host, plannerPool) {
   const projected = Symbol('orch.context')
   return (request, next) => {
@@ -392,7 +393,8 @@ export function withOrchContext(ctx, host, plannerPool) {
       const messages = mem.project(source, { ...target,
         contextWindow: info?.context?.contextWindow ?? (same ? current?.contextWindow : undefined),
         maxTokens: target.maxTokens ?? info?.defaultMaxTokens })
-      if (mem.meter?.overBudget) {
+      // The full replay estimate is not the wire size of a stateful ACP turn.
+      if (mem.meter?.overBudget && !managesOwnContext(target)) {
         const { used, window, reserve } = mem.meter
         yield { type: 'finish', reason: { kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE,
           message: 'Orch: protected context estimate ' + used + ' exceeds input budget ' + (window - reserve) + '; compact or switch to a larger window.' } } }
