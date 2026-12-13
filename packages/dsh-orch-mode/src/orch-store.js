@@ -1,4 +1,5 @@
 import { openActivityLog } from './orch-activity.js'
+import { openTaskIndex } from './orch-task-index.js'
 import { normalizePool, validRole } from './orch-failover.js'
 import { normalizePolicyMode } from './orch-policy.js'
 // Orchestrator's private executor notebook and per-session state store.
@@ -204,8 +205,10 @@ export function openOrchStore(root, sessionId) {
     ].join('\n')
   }
   const activity = openActivityLog(db, scrub)
+  const taskIndex = openTaskIndex(db)
   return {
     activity,
+    taskRows: taskIndex.rows,
     team: () => read('executor-roster'),
     branchReady: () => read('orch-branch-ready')===true,
     branchMark: () => save('orch-branch-ready',true),
@@ -243,12 +246,12 @@ export function openOrchStore(root, sessionId) {
           if (count(point.cursor)) save('executor-human-cursor',point.cursor)
         }
         if (point.run) save('executor-last-run',{...point.run,status:point.run.status==='running'?'interrupted':point.run.status})
-        const insert=db.prepare('INSERT OR IGNORE INTO evidence(id,at,run,kind,text) VALUES(?,?,?,?,?)')
+        const insert=db.prepare('INSERT OR IGNORE INTO evidence(id,at,run,kind,text,task_tool,task_status,task_start) VALUES(?,?,?,?,?,?,?,?)')
         let cursor=0
         while(cursor<point.limit) {
           const rows=source.branchRows(cursor,point.limit)
           if(!rows.length) break
-          for(const row of rows) if(row.at<=cut) insert.run(row.id,row.at,row.run,row.kind,row.text)
+          for(const row of rows) if(row.at<=cut) insert.run(row.id,row.at,row.run,row.kind,row.text,row.task_tool??null,row.task_status??null,row.task_start??null)
           cursor=rows.at(-1).id
         }
       })
@@ -417,8 +420,7 @@ export function openOrchStore(root, sessionId) {
     },
     record(e) {
       if (e.type === 'usage') { recordUsage('executor', e); return }
-      const row = append.run(Date.now(), e.runId ?? null, clip(e.type, 64), plainEvent(e))
-      return `x:${row.lastInsertRowid}`
+      return taskIndex.record(e, plainEvent(e))
     },
     recordUsage,
     totals,

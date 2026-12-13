@@ -1,5 +1,11 @@
 # Orch mode for DeepSeek Harness
 
+## 0.2.0-dev.21 · DSH 0.3
+
+- 原生 Planner 和 Executor 只使用 `mem`。`save` 用 `text` 替换至多 3200 字符的工作笔记；`load` 读取。日常不需要逐条清理。`recent` 返回索引，`search` 以 `query` 检索，`read` 使用 `ref` 或 `range` 读取，长文本用 `offset` 续读。自己的 `p:N` 指向可见会话事件。
+- Planner 可用 `mem({action:'recent',executor:'Blue'})` 查看委派步骤，`mem({action:'read',executor:'Blue',ref:'x:42'})` 取证，`mem({action:'load',executor:'Blue'})` 只读任务笔记。不能跨成员修改，不能查询私聊笔记和隐藏推理。任务与私聊仍由同一个持久 Executor 处理；不要在任务笔记里写入私人内容。旧版无来源区分的子笔记不向 Planner 公开。
+- 普通 API 临近预算时才提示保存，压力重建采用本地工作集；ACP 不按本地估算卸载日常结果或注入清理提示。原始记录不重写。`orch_work` 只派发，`orch_wait` 等待并收取，`timeout_ms` 到期不取消任务。以下为旧版记录，旧工具名不再作为原生入口。
+
 ## 0.2.0-dev.3 · DSH 0.3
 
 - 只读权限提示固定在系统前缀，权限守卫仍在工具入口强制执行。相同路由、相同预算下，复用已裁剪结果的长度，避免反复卸载/回填和破坏缓存。可主动 `read` 局部回查；指定 `restore` 或放宽预算会重新评估。执行句柄释放后，进程内最多保留 64 个角色会话的提示（各至多 256 个裁剪长度、256 条状态和校准摘要，不保留工具原文）。重启后仍保留显式编辑，不承诺供应商缓存持续存在。

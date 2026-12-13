@@ -2,7 +2,7 @@
 // crosses the lifetime of the ephemeral execution handle.
 import { randomUUID } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { registerContextTool } from './orch-context.js'
+import { registerMemTool } from './orch-mem.js'
 import { buildWindowsPwshCommand, detectWindowsRuntime } from './orch-exec-tools.js'
 import { scrub } from './orch-store.js'
 import { registerExecutorSkill } from './orch-skills.js'
@@ -10,7 +10,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { runWithSpeedMode } from './orch-speed.js'
 
 const text = message => (message?.content ?? []).filter(x => x.type === 'text').map(x => x.text).join('\n')
-const rolePrompt = `You are the persistent executor. Planner messages are prefixed Planner:. When a user directly messages you, converse normally, respect their latest instructions and keep that conversation private unless asked to share it. Use the shell to investigate, implement and verify within the brief and permissions. Use context to shorten obsolete tool output when useful; earlier edits may invalidate cache. Return a concise result, evidence and any question that needs a decision. No transcript dumps. A reply yields to the planner; their next message resumes this session.`
+const rolePrompt = `You are the persistent executor. Planner messages are prefixed Planner:. When a user directly messages you, converse normally, respect their latest instructions and keep that conversation private unless asked to share it. Use the shell to investigate, implement and verify within the brief and permissions. Work normally without routine memory maintenance. Use mem only to recall missing information or save a short checkpoint when prompted. Delegated task notes are visible to the planner; never copy private chat into them. Return a concise result, evidence and any question that needs a decision. No transcript dumps. A reply yields to the planner; their next message resumes this session.`
 
 // Delegate through the parent's *actual admitted step*, never spawn a local process.
 // Keep DSH permissions, approval, execution target and working directory authoritative.
@@ -68,12 +68,12 @@ export async function runNativeExecutor(request) {
     scope.tools.restrict({allow:[]})
     const shell = shellFor(request)
     if (shell) scope.tools.register(shell)
-    registerContextTool(scope,host,'executor')
+    registerMemTool(scope,host,'executor',{direct:!!request.direct})
     const skill = registerExecutorSkill(scope, request)
     scope.systemPrompt.section({ name:'orch-executor', order:640, text:rolePrompt, interpolate:false })
     scope.tools.guard(exec => {
       if (exec.agent !== child) return
-      if (signal.aborted || limited || ![shell?.name, 'context', skill?.name].includes(exec.name)) return 'Outside this executor session.'
+      if (signal.aborted || limited || ![shell?.name, 'mem', skill?.name].includes(exec.name)) return 'Outside this executor session.'
     })
     scope.on('session/event', (session, event) => {
       if (session.id !== id) return
@@ -83,32 +83,40 @@ export async function runNativeExecutor(request) {
         iterations++
         answer = d.interrupted ? '' : text(d.message)
         store.record({type:'usage', requestId:`${id}:${event.seq}`, operation:'model', usage:d.usage})
-        const meter = host.context.scope(id,'executor').meter
-        const input = d.usage?.inputTokens + (d.usage?.cacheReadTokens ?? 0) + (d.usage?.cacheWriteTokens ?? 0)
-        if (meter) store.record({type:'meter',contextTokens:input > 0 ? input : meter.used, contextWindow:meter.window})
+        const meter = host.context.scope(id,request.direct ? 'executor' : 'task').meter
+        const input = (d.usage?.inputTokens ?? 0) + (d.usage?.cacheReadTokens ?? 0) + (d.usage?.cacheWriteTokens ?? 0)
+        // Stateful ACP can report real usage without a trustworthy replay window.
+        const used = Number.isSafeInteger(input) && input > 0 ? input : meter?.used
+        if (used != null) store.record({type:'meter',contextTokens:used,...(meter?.window && {contextWindow:meter.window})})
       } else if (event.type === 'tool/call') {
-        let args
-        try { args = JSON.parse(d.arguments) } catch { args = {} }
-        const action = {type:'action',callId:d.callId,tool:d.name,label:scrub(String(args?.description || args?.command || d.name)).slice(0,150),input:scrub(String(args?.command || d.arguments))}
-        pending.set(d.callId,action)
-        store.record({...action,phase:'started'})
+        // Only admitted delegation tools enter the activity/evidence channel.
+        // Count mem calls toward limits but never parse their arguments or results.
+        if (!request.direct && d.name && (d.name === shell?.name || d.name === skill?.name)) {
+          let args
+          try { args = JSON.parse(d.arguments) } catch { args = {} }
+          const action = {type:'action',callId:d.callId,tool:d.name,label:scrub(String(args?.description || args?.command || d.name)).slice(0,150),input:scrub(String(args?.command || d.arguments))}
+          const startRef = store.record({type:'task-start',tool:d.name})
+          pending.set(d.callId,{action,startRef})
+          store.record({...action,phase:'started'})
+        } else pending.set(d.callId,{})
         toolCalls++
         if (!limited && (toolCalls > (limits.maxToolCalls ?? 80) || iterations >= (limits.maxIterations ?? 60))) {
           limited = true
           queueMicrotask(stop)
         }
       } else if (event.type === 'tool/result') {
-        const callId = d.message.toolCallId, action = pending.get(callId)
-        if (!action) return
+        const callId = d.message.toolCallId, {action,startRef} = pending.get(callId) ?? {}
         pending.delete(callId)
+        if (!action) return
         const output = scrub(text(d.message)), phase = d.message.isError ? 'failed' : 'succeeded'
-        const ref = store.record({type:'evidence',source:'operator',callId,tool:action.tool,phase,text:output})
+        const ref = store.record({type:'evidence',source:'operator',callId,tool:action.tool,phase,startRef,text:output})
         if (ref) refs.push(ref)
         store.record({...action,phase,output,ref})
       } else if (event.type === 'turn/end') reason = d.reason
     })
   }
   host.executorSessions.add(id)
+  if (!request.direct) host.taskSessions?.add(id)
   try {
     signal.throwIfAborted()
     const options = {agentOptions:selection,signal,setup}
@@ -139,12 +147,16 @@ export async function runNativeExecutor(request) {
       ...(limited ? {limitReason:toolCalls > (limits.maxToolCalls ?? 80) ? 'max_tool_calls' : 'max_iterations'} : {}),
       text:limited ? 'Executor budget reached.' : completed ? scrub(answer) : `Executor stopped: ${reason?.error?.message || reason?.kind || 'missing handoff'}`,
       ...(!completed && !limited ? {failureKind:toolCalls ? 'operator_uncertain' : 'unavailable',failureCode:reason?.error?.code || 'EXECUTOR_STOPPED'} : {})}
-    store.record({type:'finish',...result})
+    if (!request.direct) store.record({type:'finish',...result})
     return result
   } finally {
     signal.removeEventListener('abort',stop)
     try { unbind?.() } finally {
-      try { await handle?.dispose() } finally { host.executorSessions.delete(id) }
+      try { await handle?.dispose() } finally {
+        host.executorSessions.delete(id)
+        host.taskSessions?.delete(id)
+        for (const {startRef} of pending.values()) if (startRef) store.record({type:'task-stop',startRef})
+      }
     }
   }
 }

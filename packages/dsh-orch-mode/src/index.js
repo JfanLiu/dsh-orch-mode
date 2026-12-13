@@ -52,7 +52,7 @@ export function apply(ctx, config = {}) {
   try { setDiagStateDir(ctx?.get?.('homePaths')?.stateDir ?? dshHomePath('state')) } catch {}
   diag(`orch-mode apply called keys=${Object.keys(config ?? {}).join(',')}`)
   const host = createOrchHost({ ctx, root: dshHomePath('state', 'dsh-orch-mode') })
-  Object.assign(host, { context: createOrchContext({ root: dshHomePath('state', 'dsh-orch-mode') }), executorSessions: new Set() })
+  Object.assign(host, { context: createOrchContext({ root: dshHomePath('state', 'dsh-orch-mode') }), executorSessions: new Set(), taskSessions: new Set() })
   ctx.provide('dshOrchMode', host)
   ctx.on('llm/stream', withOrchContext(ctx, host, createPlannerPool(ctx, host)))
   ctx.on('llm/adapters-updated', () => host.invalidateCatalog())

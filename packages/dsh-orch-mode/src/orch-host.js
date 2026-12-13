@@ -1,4 +1,5 @@
 import { branchJournal } from './orch-fork.js'
+import { recallTask } from './orch-memory.js'
 import { setTags, trackRun, cleanTask } from './orch-board.js'
 import { backgroundAllowed, joinScope } from './orch-join.js'
 import { mailbox } from './orch-mail.js'
@@ -467,6 +468,16 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     invalidateCatalog() { directory.invalidate(); capabilities.clear() },
     allowedOperator: agent => execution.getStore() === agent,
     memory: (session, options, target) => searchBoth(requireSession(session), team.dbFor(session,memberOf(storeFor(session),target)), options),
+    taskMemory(session,args) {
+      requireSession(session)
+      if(session.header?.parentSession || !['load','recent','search','read'].includes(args.action)) throw fault('invalid-input','Read-only planner access only.')
+      const member=memberOf(storeFor(session),args.executor)
+      const db=team.dbFor(session,member)
+      if(args.action!=='load') return recallTask(db,args)
+      const child=db.childSessionId()
+      // Never fall back to the child's private or pre-upgrade notebook.
+      return child ? this.context.scope(child,'task').execute({action:'memory'}) : {ok:true,note:''}
+    },
     wait(agent,mode,signal,callId,executor,timeoutMs) { return join.wait(requireSession(agent.session),mode,signal,callId,executor,timeoutMs) },
     stopping(payload) {
       const session=payload.agent.session

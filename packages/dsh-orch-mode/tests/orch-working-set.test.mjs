@@ -68,6 +68,81 @@ test('oversize live request points to exact original and never truncates require
   assert.equal(mem.project([image],options)[0],image);assert.ok(mem.meter.overBudget)
 })
 
+const modern={...options,tools:[{name:'mem'}]}
+const exchange=(id,name,s)=>[{role:'assistant',content:[{type:'tool-call',id,name,arguments:'{}'}]},
+  {role:'tool',toolCallId:id,content:[text(s)]}]
+
+test('mem is quiet until pressure, warns once even in a tiny window and retains a stable compact prefix',t=>{
+  for (const window of [2048,8192]) {
+    const m=scope(t),cfg={...modern,contextWindow:window,maxTokens:window/8}
+    const events=[ask,...exchange('one','read','small output')]
+    assert.equal(m.project(events,cfg),events)
+    const budget=window-m.meter.reserve
+    const payload='a'.repeat(Math.floor((budget*0.83-m.meter.used)*3))
+    const full=[ask,...exchange('one','read',payload)]
+    const near=m.project(full,cfg)
+    assert.match(JSON.stringify(near),/mem\(\{action:'save',text:/)
+    assert.equal(near.at(-1).content[0].text,payload)
+    assert.equal(m.meter.offloaded,0)
+    m.execute({action:'memory',summary:'use the archived benchmark'},session)
+    assert.doesNotMatch(JSON.stringify(m.project(full,cfg)),/mem\(\{action:'save'/)
+    const next=[...full,...exchange('w','orch_wait','final evidence '.repeat(Math.ceil(budget/40)))]
+    const small=m.project(next,cfg)
+    assert.equal(m.meter.workingSet,true);assert.ok(!m.meter.overBudget)
+    assert.equal(small.at(-1),next.at(-1));assert.match(JSON.stringify(small),/use the archived benchmark/)
+    assert.doesNotMatch(JSON.stringify(small),/\[ctx ~|offloaded|context action=/)
+    const more=m.project([...structuredClone(next),...exchange('s','mem','saved')],cfg)
+    assert.deepEqual(more.slice(0,small.length),small)
+    const replaced=m.project([ask,...exchange('a','read','totally different')],cfg)
+    assert.doesNotMatch(JSON.stringify(replaced),/benchmark|final evidence/)
+  }
+})
+
+test('task and direct contexts never share notes, wait handoff survives a later save and fresh groups',t=>{
+  const ctx=createOrchContext();t.after(()=>ctx.dispose())
+  const task=ctx.scope('role','task')
+  task.execute({action:'memory',summary:'task note'},session)
+  const policy=user('policy','permission limited','agent-instructions')
+  const receipt=exchange('wait','orch_wait','decision details '.repeat(700))
+  const messages=[policy,old,ask,...receipt,...exchange('poll','orch_wait','{"running":["A"],"ready":[]}'),...exchange('page','mem','task note')]
+  const compact=task.project(messages,modern)
+  assert.deepEqual(compact.slice(-2),messages.slice(-2));assert.equal(compact[0],policy)
+  assert.ok(receipt.every(m=>compact.includes(m)))
+  assert.ok(task.meter.workingSet && !task.meter.overBudget)
+  ctx.disposeSession('role')
+  assert.equal(ctx.scope('role','executor').execute({action:'memory'}).note,'')
+  assert.equal(ctx.scope('role','task').execute({action:'memory'}).note,'task note')
+  assert.equal(ctx.scope('role','task').meter,null)
+})
+
+test('ACP bypasses stale local pressure, warnings, usage calibration and legacy edits; task dispatch uses its own note',async t=>{
+  const context=createOrchContext();t.after(()=>context.dispose())
+  const task=context.scope('kid','task'),remote={...modern,provider:'antigravity-acp'}
+  const messages=[old,ask,...exchange('wait','orch_wait','COMPLETE handoff')]
+  task.execute({action:'memory',summary:'task only'},session)
+  task.project(messages,modern)
+  const id=task.execute({action:'inspect'}).entries[0].id
+  task.execute({action:'drop',ids:[id]})
+  const host={context,executorSessions:new Set(['kid']),taskSessions:new Set(['kid'])}
+  const sent=[]
+  const llm={resolveModelInfo:async provider=>{assert.notEqual(provider,remote.provider);return {context:{contextWindow:8192}}},stream:req=>{sent.push(req.messages);return []}}
+  const handle=withOrchContext({llm,sessions:new Map([['kid',session]])},host)
+  const run=opts=>Array.fromAsync(handle({...opts,sessionId:'kid',messages},()=>{sent.push(messages);return []}))
+  await run(remote);assert.equal(sent[0],messages);assert.equal(task.meter,null)
+  task.usage({inputTokens:280000})
+  await run(remote);assert.equal(sent[1],messages);assert.equal(task.meter,null)
+  await run(modern);assert.match(JSON.stringify(sent[2]),/task only/)
+  assert.equal(sent[2].at(-1),messages.at(-1))
+})
+
+test('oversize wait receipt identifies its own event, not a later unrelated tool result',t=>{
+  const m=scope(t),w=exchange('w','orch_wait','huge '.repeat(6000)),b=exchange('b','mem','done')
+  const archiveSession=sessionOf([{type:'user/message',data:ask},...([w,b].map(([,message])=>({type:'tool/result',data:{message}})))])
+  const result=m.project([ask,...w,...b],{...modern,archiveSession})
+  assert.match(JSON.stringify(result),/orch_wait results p:1.*ref:'p:1'/)
+  assert.deepEqual(result.slice(-2),b);assert.equal(result.length,3)
+})
+
 test('one smaller retry for early provider overflow, never replay after a visible delta',async t=>{
   const context=createOrchContext();t.after(()=>context.dispose())
   const fail={type:'finish',reason:{kind:'error',failure:{code:CONTEXT_WINDOW_EXCEEDED_CODE}}}

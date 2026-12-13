@@ -36,7 +36,7 @@ test('four long tickets survive pressure and stable clips survive detach, budget
     const view=get().project(history,opts)
     if(i===4) assert.deepEqual(view.slice(0,last.length),last)
     for(let n=1;n<=i;n++)assert.match(body(view[2*n]),new RegExp(`ID${n}-abcdef`))
-    last=view
+    last=view.slice() // an unchanged request now returns the original array
   }
   const target=list(get()).find(e=>e.mode==='offloaded')
   assert.ok(target)
