@@ -1,0 +1,6 @@
+# Reuse test.patch.yml's offline profile but replace its one-shot driver.
+- id: orch-smoke
+  disabled: true
+- insert:
+    - id: orch-acp-smoke
+      name: ./acp-driver.mjs

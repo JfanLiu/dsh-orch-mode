@@ -3,15 +3,9 @@ import { logLine, resolveLogger } from './log.mjs'
 import { isDshConversationRequest, safeError } from './acp/protocol.mjs'
 
 export const PROVIDER_ID = 'antigravity-acp'
-export const DEFAULT_CONTEXT_WINDOW = 1_048_576
-
-/**
- * Register `antigravity-acp` with `ctx.llm`.
- * Serves Normal non-Orch user chat turns only. Orch Planner turns are routed by
- * `planner-host.mjs` when an external planner is selected. Background requests
- * are refused before reaching the ACP turn runner, even without a purpose tag.
- */
-export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, getLocale, cwdForSession, logger, normalModeTools = true } = {}) {
+// One route for ordinary chats and Orch. State follows the DSH session, not
+// the selected model. The adapter speaks only to the official ACP bridge.
+export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, getLocale, cwdForSession, logger, catalogStore, contextWindow = 131072, normalModeTools = true } = {}) {
   const log = logger ?? resolveLogger(ctx)
   const llm = ctx?.get?.('llm')
   if (!llm || typeof llm.registerAdapter !== 'function') {
@@ -40,13 +34,38 @@ export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, ge
     return lastCatalogError
   }
 
+  let nextProbe = 0
+  let snapshot
+  function remember(catalog) {
+    if (!catalog?.models?.length || snapshot?.fetchedAt === catalog.fetchedAt && snapshot) return
+    const entries = rows => (rows ?? []).map(({ id, name }) => ({ id, name }))
+    snapshot = { fetchedAt: catalog.fetchedAt ?? Date.now(), models: entries(catalog.models),
+      capabilities: { image: catalog.capabilities?.image === true },
+      thoughtLevels: entries(catalog.thoughtLevels), defaultEffort: catalog.defaultEffort }
+    try { catalogStore?.put('catalog', snapshot) } catch { /* discovery is still usable */ }
+  }
   async function probeCatalog(signal, source) {
+    signal?.throwIfAborted()
     try {
+      if (!snapshot) {
+        try { snapshot = catalogStore?.get('catalog') } catch { /* optional cache */ }
+      }
+      const live = bridge.getCachedCatalog?.()
+      if (live?.models?.length) {
+        remember(live)
+        return live
+      }
+      if (snapshot?.models?.length && Date.now() - snapshot.fetchedAt < 6 * 3600_000) return snapshot
+      if (Date.now() < nextProbe) return null
       const catalog = await bridge.probeCatalog(signal)
+      if (!catalog?.models?.length) throw safeError('ACP_EMPTY_CATALOG', 'No models were advertised by the official CLI.')
+      remember(catalog)
       lastCatalogError = null
       loggedCatalogMessage = null
       return catalog ?? null
     } catch (err) {
+      if (signal?.aborted) throw err
+      nextProbe = Date.now() + 60_000
       recordCatalogFailure(err, source)
       return null
     }
@@ -122,10 +141,11 @@ export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, ge
           id: model,
           name: model,
           inputModalities: ['text'],
-          context: { contextWindow: DEFAULT_CONTEXT_WINDOW },
+          context: { contextWindow },
         }
       }
       const hit = catalog.models.find(m => m.id === model)
+      if (!hit && model !== 'default') throw safeError('ACP_MODEL_UNAVAILABLE', 'The requested model is not in the official ACP catalog.')
       const supportsImage = catalog?.capabilities?.image !== false
       const efforts = (catalog?.thoughtLevels ?? []).map(level => ({
         id: level.id,
@@ -135,8 +155,8 @@ export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, ge
         provider: PROVIDER_ID,
         id: model,
         name: hit?.name || model,
+        context: { contextWindow },
         inputModalities: supportsImage ? ['text', 'image'] : ['text'],
-        context: { contextWindow: DEFAULT_CONTEXT_WINDOW },
         ...(efforts.length ? {
           reasoning: {
             efforts,
@@ -167,6 +187,7 @@ export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, ge
   llm.emitAdaptersUpdated?.()
   return async () => {
     disposeAdapter?.()
+    catalogStore?.close()
     if (ownedRunner) await runner.dispose().catch(() => {})
   }
 }

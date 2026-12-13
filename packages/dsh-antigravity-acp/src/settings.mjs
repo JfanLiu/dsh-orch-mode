@@ -1,3 +1,4 @@
+import manifest from '../package.json' with { type: 'json' }
 import { execFile } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -22,14 +23,14 @@ export function isExecutable(path) {
 
 /** Candidate CLI file names, in the order the platform installers create them. */
 export function binaryNames() {
-  return process.platform === 'win32' ? ['antigravity.exe', 'antigravity.cmd', 'antigravity.bat'] : ['antigravity']
+  return process.platform === 'win32' ? ['agy.exe', 'agy.cmd', 'agy.bat', 'antigravity.cmd', 'antigravity.bat'] : ['agy', 'antigravity']
 }
 
 /** Directories a packaged installation commonly uses on this platform. */
 export function searchDirs(homeDir) {
   const dirs = (process.env.PATH ?? '').split(delimiter)
   if (process.platform === 'win32') {
-    for (const dir of [process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs', 'Antigravity'), process.env.APPDATA && join(process.env.APPDATA, 'npm'), homeDir && join(homeDir, 'AppData', 'Local', 'Programs', 'Antigravity')]) {
+    for (const dir of [process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'agy', 'bin'), process.env.APPDATA && join(process.env.APPDATA, 'npm'), homeDir && join(homeDir, 'AppData', 'Local', 'agy', 'bin')]) {
       if (dir) dirs.push(dir)
     }
   } else {
@@ -39,8 +40,8 @@ export function searchDirs(homeDir) {
 }
 
 export function findCommand(homeDir) {
-  for (const dir of searchDirs(homeDir)) {
-    for (const name of binaryNames()) {
+  for (const name of binaryNames()) {
+    for (const dir of searchDirs(homeDir)) {
       const candidate = join(dir, name)
       if (isExecutable(candidate)) return candidate
     }
@@ -67,6 +68,7 @@ function quotaFields(value, depth = 0) {
 export function registerSettings(ctx, config, { agyPath, homeDir }, discover) {
   const handle = async (action, payload, signal) => {
     if (action === 'status') return ok({
+      version: manifest.version, warmSessionMs: config.warmSessionMs ?? 180000,
       configuredPath: config.agyPath || '', effectivePath: agyPath || '', available: isExecutable(agyPath),
       homeDir, customHome: Boolean(config.homeDir), appDataDir: config.appDataDir || 'agy-acp-probe', geminiDir: config.geminiDir || '.gemini',
       canSave: Boolean(ctx.get?.('configEditor') && ctx.fiber?.entry),

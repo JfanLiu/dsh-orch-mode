@@ -154,6 +154,7 @@ export async function createMcpHttpServer({ name = 'dsh_mcp', version = '0.1.0',
   let toolList = []
   let toolNames = new Set()
 
+  let lists = 0
   function setTools(next = []) {
     const normalized = Array.isArray(next)
       ? next.filter(t => isPlainObject(t) && typeof t.name === 'string' && t.name.trim()).map(t => ({
@@ -238,6 +239,7 @@ export async function createMcpHttpServer({ name = 'dsh_mcp', version = '0.1.0',
           return
         }
         if (msg.method === 'tools/list') {
+          lists++
           if (name === 'dsh_orch') {
             const { total, max } = measureListBytes(toolList)
             diag(`Planner MCP tools/list served (${toolList.length} tools, ${total} B, max ${max} B): ${toolList.map(t => t.name).join(', ')}`)
@@ -306,6 +308,7 @@ export async function createMcpHttpServer({ name = 'dsh_mcp', version = '0.1.0',
     url,
     token,
     setTools,
+    get lists() { return lists },
     acpConfig(serverName = name) {
       return {
         type: 'http',

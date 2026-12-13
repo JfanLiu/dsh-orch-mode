@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { diag, wire } from '../log.mjs'
 import { access } from 'node:fs/promises'
 import { constants, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -25,7 +26,7 @@ const STDERR_CAP = 200
 const isProgress = update => (
   (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') &&
     update.content?.type === 'text' && Boolean(update.content.text)
-) || update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update' || update.sessionUpdate === 'usage_update'
+) || update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update'
 const AGENT_ID = 'dsh-acp'
 const AGENT_DEFINITION = `---
 name: ${AGENT_ID}
@@ -52,16 +53,14 @@ function buildCatalog(capabilities, configOptions) {
   }
 }
 
-function isAbortError(err) {
-  return err?.name === 'AbortError' || err?.code === 'ABORT_ERR'
-}
-
+// A waiter does not own the shared handshake/probe. Always observe the
+// underlying promise, even when the caller has already cancelled.
 function waitWithSignal(promise, signal) {
   if (!signal) return promise
-  if (signal.aborted) return Promise.reject(signal.reason ?? safeError('ABORT_ERR', 'Aborted'))
   return new Promise((resolvePromise, rejectPromise) => {
     const onAbort = () => rejectPromise(signal.reason ?? safeError('ABORT_ERR', 'Aborted'))
-    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
     promise.then(resolvePromise, rejectPromise).finally(() => signal.removeEventListener('abort', onAbort))
   })
 }
@@ -111,6 +110,7 @@ function startProcess(executable, args, { cwd, env, onRequest, onNotification, o
   })
   child.on('error', () => fail('ACP_START', 'Could not start Antigravity ACP.'))
   child.stdin.on('error', () => fail('ACP_PIPE', 'Antigravity ACP input closed.'))
+  child.stderr.on('error', () => fail('ACP_PIPE', 'Antigravity ACP diagnostics closed.'))
 
   function emit(msg) {
     wire('->', msg)
@@ -132,10 +132,12 @@ function startProcess(executable, args, { cwd, env, onRequest, onNotification, o
         pending.delete(msg.id)
         if (Object.hasOwn(msg, 'error')) {
           const code = msg.error?.code
-          slot.reject(safeError(
+          // ACP reserves -32002 for Resource not found. Only session/load
+          // translates it into session absence, never generic server failures.
+          slot.reject(Object.assign(safeError(
             code === -32000 ? 'ACP_AUTH_REQUIRED' : 'ACP_REJECTED',
             msg.error?.message || (code === -32000 ? 'Antigravity sign-in required.' : 'ACP request rejected.'),
-          ))
+          ), { rpcCode: code }))
         } else if (Object.hasOwn(msg, 'result')) {
           slot.resolve(msg.result)
         } else {
@@ -157,21 +159,33 @@ function startProcess(executable, args, { cwd, env, onRequest, onNotification, o
     },
   })
 
+  // A worker may lose stdout while its process remains alive. Treat EOF as
+  // terminal even if the child has not emitted the process close event yet.
+  child.stdout.once('end', () => fail('ACP_CLOSED', 'Antigravity ACP output closed.'))
+  child.stdout.once('close', () => fail('ACP_CLOSED', 'Antigravity ACP output closed.'))
+
   return {
     get failed() { return Boolean(failure) },
     get failure() { return failure },
-    request(method, params, signal) {
+    request(method, params, signal, timeoutMs) {
       if (failure) return Promise.reject(failure)
       if (signal?.aborted) return Promise.reject(signal.reason)
       const id = ++seq
       return new Promise((resolveReq, rejectReq) => {
-        const onAbort = () => { if (pending.delete(id)) rejectReq(signal.reason) }
+        let timer
+        const onAbort = () => pending.get(id)?.reject(signal.reason)
         const settle = callback => value => {
+          pending.delete(id)
+          clearTimeout(timer)
           signal?.removeEventListener('abort', onAbort)
           callback(value)
         }
         pending.set(id, { resolve: settle(resolveReq), reject: settle(rejectReq) })
         signal?.addEventListener('abort', onAbort, { once: true })
+        if (timeoutMs != null) {
+          timer = setTimeout(() => pending.get(id)?.reject(safeError('ACP_TIMEOUT', `ACP ${method} timed out.`)), timeoutMs)
+          timer.unref?.()
+        }
         emit({ id, method, params })
       })
     },
@@ -238,6 +252,9 @@ export function createAcpBridge(options = {}) {
 
   const workers = new Map()
   const startingWorkers = new Map()
+  const lifetime = new AbortController()
+  const retiring = new Set()
+  let disposePromise
   let workerGen = 0
   let catalogCache = null
   let catalogPending = null
@@ -296,15 +313,21 @@ export function createAcpBridge(options = {}) {
     }
     for (const b of bindings.values()) {
       if (b.generation === target.generation) {
-        if (b.sessionId) sessionById.delete(b.sessionId)
-        b.sessionId = null
-        b.generation = -1
+        sessionById.delete(b.sessionId)
+        bindings.delete(b.key)
+        b.turn = null
       }
     }
+    // Protocol/pipe failure does not imply that the child has exited. Keep
+    // it owned until close (including SIGTERM/KILL escalation) completes.
+    const cleanup = target.proc.close().catch(() => {})
+    retiring.add(cleanup)
+    cleanup.then(() => retiring.delete(cleanup))
   }
 
   async function ensureWorker(profile = CHAT_PROFILE, signal) {
     if (disposed) throw safeError('ACP_CLOSED', 'Bridge is disposed.')
+    throwIfAborted(signal)
     const existing = workers.get(profile)
     if (existing && !existing.proc.failed) return existing
     const inFlight = startingWorkers.get(profile)
@@ -312,6 +335,7 @@ export function createAcpBridge(options = {}) {
 
     const startup = (async () => {
       await assertBinary()
+      throwIfAborted(lifetime.signal)
       const hostDir = ensureAgentHostDir()
       const gen = ++workerGen
       let workerObj = null
@@ -363,14 +387,12 @@ export function createAcpBridge(options = {}) {
 
       workerObj = { proc, capabilities: null, generation: gen, profile }
       try {
-        const hello = await waitWithSignal(
-          bounded(proc.request('initialize', {
-            protocolVersion: 1,
-            clientCapabilities: {},
-            clientInfo: { name: 'dsh-antigravity-acp', version: '0.1.0' },
-          }), handshakeTimeoutMs, safeError('ACP_TIMEOUT', 'ACP initialize timed out.')),
-          signal,
-        )
+        const hello = await proc.request('initialize', {
+          protocolVersion: 1,
+          clientCapabilities: {},
+          clientInfo: { name: 'dsh-antigravity-acp', version: '0.1.0' },
+        }, lifetime.signal, handshakeTimeoutMs)
+        if (proc.failed) throw proc.failure
         if (hello?.protocolVersion !== 1) {
           throw safeError('ACP_VERSION', `Unsupported Antigravity ACP protocolVersion: ${String(hello?.protocolVersion)}`)
         }
@@ -406,28 +428,41 @@ export function createAcpBridge(options = {}) {
   async function applyConfig(worker, binding, { model, reasoningEffort }, signal) {
     const desired = { model, thought_level: reasoningEffort }
     for (const [category, value] of Object.entries(desired)) {
-      if (!value) continue
+      if (!value || value === 'default') continue
       const entry = binding.configOptions?.[category]
-      if (!entry) continue
-      const resolvedValue = matchConfigOption(entry, value)
+      const resolvedValue = entry && matchConfigOption(entry, value)
       if (!resolvedValue) {
-        diag(`[dsh-antigravity-acp] applyConfig: unadvertised ${category}=${JSON.stringify(value)} (available=[${entry.values.map(i => i.value).join(', ')}]); keeping current=${JSON.stringify(entry.current)}`)
+        if (category === 'model') {
+          throw safeError('ACP_MODEL_UNAVAILABLE', `The ACP session does not advertise model ${JSON.stringify(value)}.`)
+        }
         continue
       }
       if (entry.current === resolvedValue) continue
-      await waitWithSignal(
-        bounded(
-          worker.proc.request('session/set_config_option', {
-            sessionId: binding.sessionId,
-            configId: entry.id,
-            value: resolvedValue,
-          }),
-          handshakeTimeoutMs,
-          safeError('ACP_TIMEOUT', `ACP set_config_option(${category}) timed out.`),
-        ),
-        signal,
-      )
-      entry.current = resolvedValue
+      // The server may apply a change even if the acknowledgement is lost.
+      // In that case never assume the previous selection is still current.
+      entry.current = null
+      let reply
+      try {
+        reply = await worker.proc.request('session/set_config_option', {
+          sessionId: binding.sessionId,
+          configId: entry.id,
+          value: resolvedValue,
+        }, signal, handshakeTimeoutMs)
+      } catch (error) {
+        if (category === 'model' && (error?.rpcCode === -32601 || error?.rpcCode === -32602)) {
+          throw safeError('ACP_MODEL_UNAVAILABLE', 'Antigravity rejected the requested model change.')
+        }
+        throw error
+      }
+      if (Array.isArray(reply?.configOptions)) {
+        binding.configOptions = parseConfigOptions(reply.configOptions)
+        if (category === 'model' && binding.configOptions.model?.current !== resolvedValue) {
+          throw safeError('ACP_MODEL_UNAVAILABLE', 'Antigravity did not confirm the requested model change.')
+        }
+      } else {
+        // Legacy ACP implementations acknowledge with an empty result.
+        entry.current = resolvedValue
+      }
     }
   }
 
@@ -442,6 +477,7 @@ export function createAcpBridge(options = {}) {
 
   async function probeCatalogInner(signal, force) {
     if (disposed) throw safeError('ACP_CLOSED', 'Bridge is disposed.')
+    throwIfAborted(signal)
     if (!force && catalogCache) return catalogCache
     if (catalogPending) return waitWithSignal(catalogPending, signal)
 
@@ -449,28 +485,31 @@ export function createAcpBridge(options = {}) {
       let probeSessionId = null
       let worker = null
       try {
-        worker = anyActiveWorker() ?? await ensureWorker(CHAT_PROFILE, signal)
-        const hostDir = ensureAgentHostDir()
-        const openRes = await waitWithSignal(
-          bounded(worker.proc.request('session/new', {
-            cwd: hostDir,
-            mcpServers: [],
-          }), handshakeTimeoutMs, safeError('ACP_TIMEOUT', 'ACP catalog session/new timed out.')),
-          signal,
-        )
+        worker = anyActiveWorker() ?? await ensureWorker(CHAT_PROFILE, lifetime.signal)
+        throwIfAborted(lifetime.signal)
+        const openRes = await worker.proc.request('session/new', {
+          cwd: ensureAgentHostDir(),
+          mcpServers: [],
+        }, lifetime.signal, handshakeTimeoutMs)
         probeSessionId = isIdString(openRes?.sessionId) ? openRes.sessionId : null
+        throwIfAborted(lifetime.signal)
+        if (worker.proc.failed) throw worker.proc.failure
         const configOptions = parseConfigOptions(openRes?.configOptions)
         const result = buildCatalog(worker.capabilities, configOptions)
         catalogCache = result
         return result
       } finally {
         if (probeSessionId && worker && !worker.proc.failed) {
-          void worker.proc.request('session/close', { sessionId: probeSessionId }).catch(() => {})
+          closeSession(worker, probeSessionId)
         }
       }
     })().finally(() => { catalogPending = null })
 
     return waitWithSignal(catalogPending, signal)
+  }
+
+  function closeSession(worker, sessionId) {
+    void worker.proc.request('session/close', { sessionId }, undefined, handshakeTimeoutMs).catch(() => {})
   }
 
   function dropBinding(key) {
@@ -482,7 +521,7 @@ export function createAcpBridge(options = {}) {
       sessionById.delete(binding.sessionId)
       const owner = workers.get(binding.workerProfile)
       if (owner && !owner.proc.failed && binding.generation === owner.generation) {
-        void owner.proc.request('session/close', { sessionId: binding.sessionId }).catch(() => {})
+        closeSession(owner, binding.sessionId)
       }
     }
     return binding
@@ -492,12 +531,22 @@ export function createAcpBridge(options = {}) {
     return enqueue(key, async () => { dropBinding(key) })
   }
 
-  async function ensureSessionLocked({ key, cwd, systemPrompt, mcpServers, allowedServers, model, reasoningEffort, acpSessionId, resumeIfSupported, signal }) {
+  async function ensureSessionLocked({ key, cwd, systemPrompt, mcpServers, allowedServers, model, reasoningEffort, acpSessionId, verifyRebind, signal }) {
+    if (acpSessionId != null && !isIdString(acpSessionId)) throw safeError('ACP_SESSION_INVALID', 'Invalid ACP session ID.')
     const servers = normalizeMcpServers(mcpServers)
     const profile = servers.length > 0 ? TOOLS_PROFILE : CHAT_PROFILE
     const worker = await ensureWorker(profile, signal)
-    const mcpKey = JSON.stringify(servers.map(s => [s.name, s.url]))
+    throwIfAborted(signal)
+    throwIfAborted(lifetime.signal)
+    // The same local port may be reused with a different authorization header.
+    const mcpKey = createHash('sha256').update(JSON.stringify(servers)).digest('hex')
     let binding = bindings.get(key)
+    if (acpSessionId && binding && binding.sessionId !== acpSessionId) {
+      throw safeError('ACP_SESSION_MISMATCH', 'Requested ACP session differs from the active binding.')
+    }
+    if (acpSessionId && sessionById.has(acpSessionId) && sessionById.get(acpSessionId) !== binding) {
+      throw safeError('ACP_SESSION_MISMATCH', 'Requested ACP session belongs to another binding.')
+    }
 
     if (binding && (binding.workerProfile !== profile || binding.generation !== worker.generation || !isIdString(binding.sessionId) || binding.mcpKey !== mcpKey)) {
       dropBinding(key)
@@ -517,23 +566,51 @@ export function createAcpBridge(options = {}) {
       }
       const metaSystem = { _meta: { antigravity: antigravityMeta } }
       const hostDir = ensureAgentHostDir()
-      const open = (method, params = {}) => waitWithSignal(
-        bounded(worker.proc.request(method, { cwd: hostDir, mcpServers: servers, ...params, ...metaSystem }, signal),
-          handshakeTimeoutMs, safeError('ACP_TIMEOUT', `ACP ${method} timed out.`)), signal,
-      )
-      let loaded = false
+      const open = (method, params = {}) => worker.proc.request(method, {
+        cwd: hostDir, mcpServers: servers, ...params, ...metaSystem,
+      }, signal, handshakeTimeoutMs)
+      // A supplied id is a continuity requirement, not a hint. The caller
+      // decides whether to rebuild after a confirmed missing session.
       let openRes
-      if (isIdString(acpSessionId) && (!resumeIfSupported || worker.capabilities?.loadSession)) {
+      if (acpSessionId) {
+        if (!worker.capabilities?.loadSession) {
+          throw safeError('ACP_SESSION_UNSUPPORTED', 'This ACP worker does not advertise session/load.')
+        }
         try {
           openRes = await open('session/load', { sessionId: acpSessionId })
-          loaded = true
         } catch (error) {
-          if (!resumeIfSupported || signal?.aborted || error?.code !== 'ACP_REJECTED') throw error
+          const message = error?.message?.trim() ?? ''
+          if (error?.code === 'ACP_REJECTED' && (
+            (error.rpcCode === -32002 && /^resource not found[.!]?$/i.test(message)) ||
+            /^(?:ACP )?(?:session not found|unknown session|session does not exist)[.!]?$/i.test(message) ||
+            message === `Session not found: ${acpSessionId}` || message === `Session ${acpSessionId} not found`
+          )) {
+            throw safeError('ACP_SESSION_NOT_FOUND', 'The requested ACP session was not found.')
+          }
+          throw error
         }
-      }
-      if (!loaded) openRes = await open('session/new')
-      const sessionId = openRes?.sessionId ?? (loaded ? acpSessionId : undefined)
+      } else openRes = await open('session/new')
+      const sessionId = openRes?.sessionId ?? acpSessionId
       if (!isIdString(sessionId)) throw safeError('ACP_SESSION_INVALID', 'Antigravity returned an invalid sessionId.')
+      if (worker.proc.failed) throw worker.proc.failure
+      if (sessionById.has(sessionId)) {
+        throw safeError('ACP_SESSION_MISMATCH', 'Antigravity returned an already bound session.')
+      }
+      try {
+        throwIfAborted(lifetime.signal)
+        throwIfAborted(signal)
+        if (acpSessionId && sessionId !== acpSessionId) {
+          throw safeError('ACP_SESSION_MISMATCH', 'Antigravity returned a different session from session/load.')
+        }
+        if (acpSessionId && verifyRebind != null) {
+          let confirmed = false
+          try { confirmed = verifyRebind() === true } catch { /* fail closed */ }
+          if (!confirmed) throw safeError('ACP_MCP_REBIND_UNCONFIRMED', 'Could not confirm MCP tools on the restored session.')
+        }
+      } catch (error) {
+        closeSession(worker, sessionId)
+        throw error
+      }
       const configOptions = parseConfigOptions(openRes?.configOptions)
       if (!catalogCache || (configOptions.model?.values?.length && !catalogCache.models?.length)) {
         catalogCache = buildCatalog(worker.capabilities, configOptions)
@@ -554,6 +631,9 @@ export function createAcpBridge(options = {}) {
     }
 
     await applyConfig(worker, binding, { model, reasoningEffort }, signal)
+    throwIfAborted(signal)
+    throwIfAborted(lifetime.signal)
+    if (worker.proc.failed) throw worker.proc.failure
     return {
       sessionId: binding.sessionId,
       capabilities: worker.capabilities,
@@ -575,13 +655,16 @@ export function createAcpBridge(options = {}) {
     const stoppedWithoutReply = Symbol('ACP did not settle the cancelled prompt')
     const cancelGrace = Promise.withResolvers()
     const dropCurrent = () => { if (bindings.get(binding.key) === binding) dropBinding(binding.key) }
+    // A tool waiter can settle after this RPC has finished and even after
+    // another turn has started on the same ACP id. It must never re-arm us.
+    const active = () => binding.turn === turn && !cancellation
     const stop = error => {
-      if (cancellation) return
+      if (!active()) return
       cancellation = error
       turn.stopping = true
       clearTimeout(progressTimer)
       // Revoke this prompt's host-tool admission before asking the CLI to stop.
-      onStopping?.()
+      try { onStopping?.() } catch { /* cancellation must still reach the worker */ }
       worker.proc.notify('session/cancel', { sessionId: binding.sessionId })
       cancelTimer = setTimeout(() => cancelGrace.resolve(stoppedWithoutReply), cancelTimeoutMs)
       cancelTimer.unref?.()
@@ -589,7 +672,7 @@ export function createAcpBridge(options = {}) {
     const armProgress = first => {
       clearTimeout(progressTimer)
       const ms = first ? firstEventTimeoutMs || promptTimeoutMs : promptTimeoutMs
-      if (cancellation || waitingForTools || ms <= 0) return
+      if (!active() || waitingForTools || ms <= 0) return
       const isFirstDeadline = first && firstEventTimeoutMs > 0
       const error = isFirstDeadline
         ? safeError('ACP_FIRST_EVENT_TIMEOUT', 'Antigravity ACP produced no model output before the first-response deadline.')
@@ -604,7 +687,7 @@ export function createAcpBridge(options = {}) {
     const onAbort = () => stop(signal.reason ?? safeError('ABORT_ERR', 'Aborted'))
     signal?.addEventListener('abort', onAbort, { once: true })
     const beginToolWait = () => {
-      if (cancellation) return () => {}
+      if (!active()) return () => {}
       if (waitingForTools++ === 0) clearTimeout(progressTimer)
       let released = false
       return () => {
@@ -653,7 +736,7 @@ export function createAcpBridge(options = {}) {
         throw safeError('ACP_PROTOCOL', `Unexpected ACP stopReason: ${String(stopReason)}`)
       }
       throwIfAborted(signal)
-      const activeModel = model ?? binding.configOptions?.model?.current ?? null
+      const activeModel = binding.configOptions?.model?.current ?? (model === 'default' ? null : model ?? null)
       return {
         sessionId: binding.sessionId,
         stopReason,
@@ -675,11 +758,11 @@ export function createAcpBridge(options = {}) {
     }
   }
 
-  async function prompt({ key, cwd, systemPrompt, mcpServers, allowedServers, contentBlocks, prepareContent, model, reasoningEffort, acpSessionId, resumeIfSupported, onEvent, onToolWaitReady, onStopping, signal }) {
+  async function prompt({ key, cwd, systemPrompt, mcpServers, allowedServers, contentBlocks, prepareContent, model, reasoningEffort, acpSessionId, resumeIfSupported, verifyRebind, onEvent, onToolWaitReady, onStopping, signal }) {
     if (disposed) throw safeError('ACP_CLOSED', 'Bridge is disposed.')
     if (!isIdString(key)) throw safeError('ACP_ARGUMENT', 'Invalid session key.')
     return enqueue(key, async () => {
-      await ensureSessionLocked({ key, cwd, systemPrompt, mcpServers, allowedServers, model, reasoningEffort, acpSessionId, resumeIfSupported, signal })
+      await ensureSessionLocked({ key, cwd, systemPrompt, mcpServers, allowedServers, model, reasoningEffort, acpSessionId, resumeIfSupported, verifyRebind, signal })
       const binding = bindings.get(key)
       const worker = binding ? workers.get(binding.workerProfile) : null
       if (!binding || !worker || worker.proc.failed || binding.generation !== worker.generation) {
@@ -710,13 +793,20 @@ export function createAcpBridge(options = {}) {
     }
   }
 
-  async function dispose() {
+  function dispose() {
+    return disposePromise ??= shutdown()
+  }
+
+  async function shutdown() {
     disposed = true
+    lifetime.abort(safeError('ACP_CLOSED', 'Bridge is disposed.'))
     catalogCache = null
     for (const key of [...bindings.keys()]) dropBinding(key)
-    const activeWorkers = [...workers.values()].filter(Boolean)
+    const activeWorkers = [...workers.values()]
     workers.clear()
-    await Promise.allSettled(activeWorkers.map(w => w.proc.close().catch(() => {})))
+    await Promise.allSettled([
+      ...activeWorkers.map(w => w.proc.close()), ...startingWorkers.values(), ...retiring, catalogPending,
+    ])
     if (agentHostDir) {
       const dir = agentHostDir
       agentHostDir = null

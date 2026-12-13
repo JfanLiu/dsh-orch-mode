@@ -1,0 +1,2 @@
+# ACP 0.3 offline refactor
+Base e6d75c289a52ef522171df32e04b7ca020cfa07f. Route DSH 0.3 ordinary chat and both fixed Orch roles through the same stateful official CLI adapter, survive disposal and model changes, distinguish lost/empty/quota responses. Inputs: DSH foreground history and current tools. Output: installable bundle, local session checkpoints and runnable offline tests. Check: `cd packages/dsh-antigravity-acp; npm test`. No real inference, installation or private API. Online continuity deferred.

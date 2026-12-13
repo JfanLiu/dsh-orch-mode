@@ -1,9 +1,9 @@
 import { homedir } from 'node:os'
-import { delimiter, isAbsolute, join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
 import { createAcpBridge } from './acp/bridge.mjs'
 import { registerNormalAdapter } from './normal-adapter.mjs'
-import { registerOrchProvider } from './orch-provider.mjs'
+import { sessionStore } from './session-store.mjs'
 import { createTurnRunner } from './turn-runner.mjs'
 import { findCommand, registerSettings } from './settings.mjs'
 import { configureDiag, diag, logLine, resolveLogger } from './log.mjs'
@@ -19,15 +19,10 @@ export const Config = Schema.object({
   homeDir: Schema.string().default('').description('Absolute HOME directory holding the Antigravity CLI session state.'),
   appDataDir: Schema.string().default('agy-acp-probe').description('App data directory name passed to Antigravity ACP.'),
   geminiDir: Schema.string().default('.gemini').description('Gemini CLI config directory name passed to Antigravity ACP.'),
-  enableNormalMode: Schema.boolean().default(true).description(
-    'Register antigravity-acp as a standard DSH LLM provider for normal conversations. '
-    + 'Only DSH conversation turns may enter the ACP model stream; background requests are skipped.',
-  ),
-  normalModeTools: Schema.boolean().default(true).description(
-    'Expose the current DSH session’s tools to Antigravity in normal conversations. '
-    + 'Set false for chat without tools. Orch routes keep their own tool wiring.',
-  ),
-  enableOrchMode: Schema.boolean().default(true).description('Expose Antigravity ACP planner/executor routes for Pure Orch mode.'),
+  enableNormalMode: Schema.boolean().default(true).description('Register the shared DSH 0.3 model route for chat and Orch.'),
+  normalModeTools: Schema.boolean().default(true).description('Expose only DSH-admitted tools to the official CLI on this route.'),
+  warmSessionMs: Schema.number().min(0).max(600000).default(180000).description('Retain up to four idle CLI bindings after DSH releases a handle. Zero closes immediately.'),
+  contextWindow: Schema.number().min(1024).default(131072).description('DSH history budget for model switching, not a provider capacity claim.'),
   promptTimeoutMs: Schema.number().default(600_000).description('Inactivity deadline (ms) while waiting for model progress within a prompt step. Default 600000 (10 min).'),
   firstEventTimeoutMs: Schema.number().default(300_000).description('Deadline (ms) waiting for the first model event of a prompt. Default 300000 (5 min).'),
 })
@@ -63,13 +58,13 @@ function applyInner(ctx, config = {}) {
   }
 
   const runNormal = config.enableNormalMode !== false
-  const runOrch = config.enableOrchMode !== false
+  if (!runNormal) return
   const logger = resolveLogger(ctx)
   logLine(
     logger,
     'info',
     '[dsh-antigravity-acp] registering',
-    `keys=[${Object.keys(config).sort().join(',')}] normalMode=${runNormal} orchMode=${runOrch} `
+    `keys=[${Object.keys(config).sort().join(',')}] normalMode=${runNormal} `
     + `agyPath=${agyPath} homeDir=${homeDir}`,
   )
 
@@ -86,49 +81,23 @@ function applyInner(ctx, config = {}) {
   const cwdForSession = id => ctx.get?.('sessions')?.get?.(id)?.header?.cwd
   const attachments = ctx.get?.('attachments')
   const normalModeTools = config.normalModeTools !== false
+  const stateDir = ctx.get?.('homePaths')?.stateDir || (process.env.DSH_HOME && join(process.env.DSH_HOME, 'state'))
+  const stateRoot = stateDir && isAbsolute(stateDir) ? join(stateDir, name) : undefined
+  const namespace = [agyPath, homeDir, config.appDataDir || 'agy-acp-probe', config.geminiDir || '.gemini']
+  const catalogStore = sessionStore(stateRoot, namespace)
   const turnRunner = createTurnRunner({
-    bridge, attachments, getLocale, cwdForSession, normalModeTools,
+    bridge, attachments, getLocale, cwdForSession, normalModeTools, stateRoot, namespace, warmSessionMs: config.warmSessionMs,
   })
 
-  // Planner routes live under the host state dir so they survive profile rebuilds.
-  const stateDir = (() => {
-    try {
-      const fromHost = ctx.get?.('homePaths')?.stateDir
-      return typeof fromHost === 'string' && fromHost ? fromHost : join(homedir(), '.dsh', 'state')
-    } catch {
-      return join(homedir(), '.dsh', 'state')
+  // DSH owns both Orch identities. Do not register a competing external
+  // executor or a second planner waterfall for the same provider/model.
+  const unregister = registerNormalAdapter({ ctx, bridge, turnRunner, logger, catalogStore, contextWindow: config.contextWindow })
+  ctx.on?.('session/disposed', session => {
+    if (session?.id) return turnRunner.parkSession(session.id)
+  })
+  ctx.on?.('dispose', async () => {
+    try { await unregister() } finally {
+      try { await turnRunner.dispose() } finally { await bridge.dispose() }
     }
-  })()
-
-  const disposers = []
-  if (runNormal) {
-    disposers.push(registerNormalAdapter({
-      ctx,
-      bridge,
-      turnRunner,
-      attachments,
-      getLocale,
-      cwdForSession,
-      logger,
-      normalModeTools,
-    }))
-  }
-  if (runOrch) {
-    disposers.push(registerOrchProvider({
-      ctx,
-      bridge,
-      turnRunner,
-      attachments,
-      getLocale,
-      cwdForSession,
-      logger,
-      stateDir,
-    }))
-  }
-
-  ctx.on?.('dispose', () => {
-    for (const d of disposers) void d?.()
-    void turnRunner.dispose().catch(() => {})
-    void bridge.dispose().catch(() => {})
   })
 }

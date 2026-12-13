@@ -1,25 +1,33 @@
-# Antigravity ACP for DeepSeek Harness
+# Antigravity ACP for DeepSeek Harness 0.3
 
-For DeepSeek Harness `0.2.2-rc.5`. Install the official Antigravity CLI separately. The plugin looks for `antigravity` on the absolute entries of `PATH` and in `~/.local/bin` (or that subdirectory of the configured `homeDir`). For another location, set the absolute executable path in the `agyPath` plugin setting. An explicit path takes precedence. If no CLI is found, the plugin waits for setup and does not start a process.
+Development build 0.2.0-dev.3. After CLI replacement, check the running version in Settings → Antigravity ACP, not just the package list. Restart an idle host if the settings version is missing or stale. Only DSH-attributed default persona replacements are folded into the active prefix; custom notices and other policy updates are preserved. Tested against DSH 0.3.0-rc.1, Node 24.22.3 and Antigravity CLI 1.5.30. Each fresh MCP endpoint uses a distinct name and only that name is admitted. Do not install on DSH 0.2. This is a route to the official Antigravity CLI's stateful ACP agent, not a Gemini API client or a proxy.
 
-Sign in with the official CLI in the terminal. With the plugin defaults, use:
+## Setup
+
+Install the official CLI separately. Set `agyPath` to its absolute executable path, or let discovery prefer `agy` on PATH and in standard install locations. The desktop GUI is not a CLI. Sign in through the official terminal flow on the DSH host, matching the configured HOME, app data and Gemini directories. With default settings:
 
 ```sh
-antigravity acp --login --app-data-dir agy-acp-probe --gemini-dir .gemini
+agy acp --login --app-data-dir agy-acp-probe --gemini-dir .gemini
 ```
 
-Open **Settings → Antigravity ACP** to see the detected path, save an explicit path, copy the sign-in command, or query quota on demand. Sign in on the DSH host with the configured executable and matching `HOME`, `appDataDir`, and `geminiDir`. The plugin neither stores Google credentials nor polls quota. The quota view runs `antigravity usage --json`: it reports the CLI’s default login, which may differ from the ACP account.
+The settings panel can show the CLI path, copy the login command, or query usage on demand. The usage command may report a different default account. This plugin does not collect Google credentials or poll quota.
 
-Ordinary chats and the optional Orch plugin can use ACP. The watchdog allows 90 seconds for the first model progress, then 180 seconds without model progress. Real streaming output renews the idle window; admitted DSH tool calls pause it until the last call returns. On timeout, the plugin cancels the active prompt; if Antigravity settles it, the session remains reusable.
+## Routing and continuity
 
-When Antigravity stops waiting for a pending Orch delegation, the DSH operation stays in its existing turn and permission scope; its actual result is sent back instead of replaying the delegation. The plugin does not change the official client's per-request MCP deadline.
+Select `antigravity-acp` and a CLI-advertised model in DSH. Normal chat and both Orch roles use the same adapter. Re-select any old external Orch routes. `enableNormalMode` now controls this shared registration, `enableOrchMode` no longer creates another route, and `normalModeTools: false` disables tool access on this route, including Orch. Leave tools enabled for delegation. Switch at completed step boundaries; an operation already admitted by DSH remains DSH's responsibility.
 
-Version 0.1.9: version-aligned with dsh-orch-mode 0.1.9 for the shared release bundle; the ACP provider itself is unchanged.
+DSH owns conversation history, role separation, permissions, and tool dispatch. The adapter maintains separate CLI identities for the DSH parent and child. On return from another model it supplies bounded excerpts of intervening visible messages and receipts, not hidden reasoning or binary history. Forks, compaction and declaration changes may require a new session. Interrupted requests are not proof that the CLI completed an operation: check DSH results before repeating it. A changed MCP endpoint requires a fresh authenticated tools/list on load. Unsupported or ambiguous restores fail explicitly instead of creating a second chat. A confirmed missing session is forgotten for the next explicit request.
 
-Version 0.1.8: the planner system prompt is deduplicated at paragraph level before it is sent to Antigravity. DSH's one-shot system field and the history system messages usually differ only by a middle-inserted section (for example `## MCP resource servers`); shared paragraphs now collapse to a single copy, blank lines inside fenced code blocks never break a paragraph, and independent trailing notices (such as the read-only constraint) are preserved.
+Local SQLite state under the DSH state directory contains session IDs, hashed scope and history boundaries, and a restricted model catalog snapshot. It does not store message bodies or MCP credentials. The CLI manages its own transcript. Without a state directory the adapter falls back to memory. Catalog discovery can create a temporary CLI session; the cross-mount cache lasts six hours. The default `contextWindow` of 131072 is a configurable DSH switching budget, not an official model capacity.
 
-Version 0.1.7: when Antigravity finishes a turn (`stopReason=end_turn`) with an empty completion (no reasoning, text, or tool call), the turn runner automatically performs one silent continuation retry on the confirmed ACP session and merges any reported usage before returning.
+Defaults: 300 seconds to first progress, 600 seconds idle. Usage heartbeats are not progress. Tool waits pause the model timer. An entirely empty completion before tools can trigger one continuation; no visible answer after that, the observed quota warning, and cancellation are not successful answers.
 
-Version 0.1.6: intermediate tool-call steps (both Orch Planner and Orch Executor, as well as Normal mode) stream live per-step token and cache-read usage incrementally from the active Antigravity session's local `transcript.jsonl`, preserving completed step usage across mid-turn cancellations or timeouts and reconciling exact remainder counts against `result.usage` when the turn finishes.
+## Cache locality
 
-Version 0.1.3: the CLI child inherits the operating-system environment and keeps only `HOME` redirected, so Windows can start a shell. `.cmd`/`.bat` CLI shims are launched through `cmd.exe`, executable discovery checks the real Windows file names, and the quota command uses the same environment.
+Keep a task on one DSH conversation and use the same model for adjacent steps when practical. Role changes and model switches remain supported. The CLI controls its own token cache; this plugin does not cache generated answers or share history across identities.
+
+After DSH releases a completed conversation handle, `warmSessionMs` retains the binding for 180000 ms by default (range 0–600000; 0 opts out). At most four released bindings are parked. MCP tools are detached while parked; the next request must supply its own declarations. Explicit close and plugin shutdown remain immediate. On reload only a transport update is sent when the policy is unchanged. A real policy change is sent in full. New endpoints still require fresh discovery. This does not override the official CLI's own retention limits.
+
+## Offline validation
+
+Run `npm test` here and `node tests/integration030/acp-runner.mjs` from the sibling Orch package with the 0.3 SDK available. A separate Windows-only `--live-gemini` flag on the Orch runner uses the signed-in official CLI and consumes quota. It tests real Gemini in both roles with a deterministic middle turn, not a second paid provider. It does not install the plugin or exercise the Web UI.

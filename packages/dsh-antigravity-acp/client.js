@@ -50,7 +50,7 @@ window.__ModuleLoader__.load({ id: 'dsh-antigravity-acp', factory: require => {
       'acp --login --app-data-dir', quote(status.appDataDir), '--gemini-dir', quote(status.geminiDir),
     ].join(' ')
     return h('div', { style: { display: 'grid', padding: '16px 20px', minWidth: 0 } },
-      h('h2', null, 'Antigravity ACP'),
+      h('h2', null, 'Antigravity ACP', status?.version ? ` · v${status.version}` : ''),
       h('form', { style: section, onSubmit: event => { event.preventDefault(); void action('save', async () => {
         const value = await call('save', { path }); setStatus(previous => ({ ...previous, ...value })); setPath(value.configuredPath); setQuota(null); setMessage('saved')
       }) } },
