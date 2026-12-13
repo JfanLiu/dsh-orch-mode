@@ -146,14 +146,20 @@ const remote='antigravity-acp', api='orch-test-api'
 class Pressure extends LlmAdapter {
   requests=[]
   async listModels(){return [await this.resolveModel(remote,'test'),await this.resolveModel(api,'test')]}
-  async resolveModel(provider,id){return {provider,id,name:id,context:{contextWindow:131072},defaultMaxTokens:4096}}
+  small=[]
+  async resolveModel(provider,id){return {provider,id,name:id,context:{contextWindow:provider===api?32768:131072},defaultMaxTokens:4096}}
   async *stream(req){
     this.requests.push([req.provider,req.purpose ?? 'chat'])
-    const block=say(req.purpose ? 'Retain test objective.' : 'ok')
-    yield {type:'block-start',index:0,blockType:'text'}
-    yield {type:'text-delta',index:0,text:block.text}
+    let block=say('ok')
+    if(req.provider===api){
+      this.small.push(asText(req))
+      if(this.small.length===1)block=call('page-archive','context',{action:'history',query:'length test 0'})
+      if(this.small.length===2)block=call('save-memory','context',{action:'memory',summary:'recorded objective from event zero'})
+    }
+    yield {type:'block-start',index:0,blockType:block.type}
+    yield block.type==='text'?{type:'text-delta',index:0,text:block.text}:{type:'tool-call-delta',index:0,id:block.id,name:block.name,argumentsDelta:block.arguments}
     yield {type:'block-end',index:0,block}
-    yield {type:'finish',reason:{kind:'stop'}}
+    yield {type:'finish',reason:{kind:block.type==='text'?'stop':'tool-calls'}}
   }
 }
 async function pressureTest(ctx,adapter){
@@ -165,14 +171,20 @@ async function pressureTest(ctx,adapter){
   assert.ok(!adapter.requests.some(([,k])=>k==='compaction'))
   agent.model.select({provider:api,model:'test'})
   await turn('switch out')
-  assert.ok(adapter.requests.some(([p,k])=>p===api && k==='compaction'),JSON.stringify(adapter.requests))
+  assert.ok(!adapter.requests.some(([,k])=>k==='compaction'),JSON.stringify(adapter.requests))
+  assert.equal(adapter.small.length,3,JSON.stringify(adapter.requests))
+  assert.ok(adapter.small.every(s=>s.length<87000 && s.includes('Orch working set') && s.includes('switch out')),JSON.stringify(adapter.small.map(s=>s.length)))
+  assert.ok(!adapter.small[0].includes('length test 0') && adapter.small[1].includes('abcdef ghijkl mnopqr'))
+  assert.ok(adapter.small[2].includes('Prior working note') && adapter.small[2].includes('recorded objective'))
+  console.log('ORCH_SMALL_WINDOW_RECOVERY_OK')
   assert.deepEqual(adapter.requests.at(-1),[api,'chat'])
   agent.model.select({provider:remote,model:'test'})
   await turn('switch back')
   assert.deepEqual(adapter.requests.at(-1),[remote,'chat'])
   assert.ok(!adapter.requests.some(([p,k])=>p===remote && k==='compaction'))
+  const {registerContextTool}=await import('../../src/orch-context.js')
   const childId='session-orch-pressure-child'
-  const child=await ctx.agents.create({sessionId:childId,meta:{parentSession:agent.id,origin:'subagent',delegationDepth:1,cwd:process.cwd()},agentOptions:{provider:remote,model:'test'},setup:async c=>{c.tools.restrict({allow:[]})}})
+  const child=await ctx.agents.create({sessionId:childId,meta:{parentSession:agent.id,origin:'subagent',delegationDepth:1,cwd:process.cwd()},agentOptions:{provider:remote,model:'test'},setup:async c=>{c.tools.restrict({allow:[]});registerContextTool(c,adapter.host,'executor')}})
   adapter.host.executorSessions.add(childId)
   try {
     const index=adapter.requests.length
@@ -181,6 +193,14 @@ async function pressureTest(ctx,adapter){
       await child.agent.whenIdle()
     }
     assert.deepEqual(adapter.requests.slice(index),Array.from({length:5},()=>[remote,'chat']))
+    child.agent.model.select({provider:api,model:'test'})
+    child.agent.followup(createUserMessage({content:[say('child switch out')],source:{kind:'orch-planner'}}))
+    await child.agent.whenIdle()
+    assert.equal(adapter.small.length,4)
+    assert.ok(adapter.small[3].includes('Orch working set') && adapter.small[3].includes('child switch out'))
+    assert.ok(!adapter.small[3].includes('recorded objective'))
+    assert.ok(!adapter.requests.some(([,k])=>k==='compaction'))
+    console.log('ORCH_CHILD_SMALL_WINDOW_OK')
   } finally {adapter.host.executorSessions.delete(childId)}
   console.log('ORCH_ACP_PRESSURE_OK')
 }

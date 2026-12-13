@@ -9,9 +9,9 @@ test('ACP pressure, model switch, overflow and manual compact never start a back
   const header={config:{provider:'antigravity-acp',model:'gemini-4-neon'}}
   const agent={session:{requestHeader:()=>header}}
   const engine=Object.create(OrchRouteCompaction.prototype),control=new AbortController()
-  assert.equal(typeof Object.getPrototypeOf(OrchRouteCompaction.prototype).compactPressure,'function')
+  assert.equal(typeof engine.compactNow,'function')
   for (const trigger of ['pressure','context-overflow']) assert.equal(await engine.compactIfNeeded(agent,trigger,control.signal),null)
-  assert.equal(await engine.compactPressure({session:{requestHeader:()=>undefined}},header,control.signal,true),null)
+  assert.equal(await engine.compactIfNeeded({session:{requestHeader:()=>({config:{provider:'xm'}})}},'pressure',control.signal),null)
   assert.equal(await engine.compactNow(agent,control.signal),null)
   control.abort();await assert.rejects(engine.compactIfNeeded(agent,'pressure',control.signal),{name:'AbortError'})
 })
