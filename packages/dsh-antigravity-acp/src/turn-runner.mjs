@@ -87,6 +87,39 @@ function splitBlocks(text) {
   return blocks
 }
 
+// DSH appends an attributed persona notice per model switch. Project only
+// the effective persona into the original slot, even for native-first chats.
+// Never infer a replacement from user text or a custom notice.
+function foldPersonaRoundTrip(messages) {
+  const name = 'deployment:persona-prefix'
+  const notice = `The following replaces the earlier instructions from ${name}.`
+  let initial, current
+  const skipped = new Set()
+  for (const msg of messages) {
+    if (msg?.role !== 'system' || msg.source?.kind !== 'system-prompt') continue
+    const { sections, reset } = msg.source
+    if (!Array.isArray(sections) || !Array.isArray(msg.content) || (reset && initial !== undefined)) return messages
+    for (const section of sections) {
+      if (section.name !== name) continue
+      const part = msg.content[section.contentIndex]
+      if (section.state !== 'active' || part?.type !== 'text' || typeof part.text !== 'string') return messages
+      if (initial === undefined) {
+        if (section.noticeIndex != null || !Number.isInteger(section.contentIndex)) return messages
+        initial = { msg, index: section.contentIndex }
+        continue
+      }
+      if (sections.length !== 1 || msg.content.length !== 2 || section.contentIndex !== 1 ||
+          section.noticeIndex?.length !== 1 || section.noticeIndex[0] !== 0 || msg.content[0]?.text !== notice) return messages
+      current = part.text
+      skipped.add(msg)
+    }
+  }
+  if (!skipped.size || !current?.trim()) return messages
+  const content = initial.msg.content.slice()
+  content[initial.index] = { ...content[initial.index], text: current }
+  return messages.filter(m => !skipped.has(m)).map(m => m === initial.msg ? { ...m, content } : m)
+}
+
 /**
  * Extract the DSH system prompt from `messages` plus the one-shot `fallbackSystem`.
  * Both sources are split into paragraph blocks (blank-line separated, never
@@ -117,7 +150,7 @@ export function extractSystemPrompt(messages, fallbackSystem) {
     }
   }
   pushText(fallbackSystem)
-  for (const msg of messages ?? []) {
+  for (const msg of foldPersonaRoundTrip(messages ?? [])) {
     if (msg?.role !== 'system') continue
     if (typeof msg.content === 'string') pushText(msg.content)
     else if (Array.isArray(msg.content)) {

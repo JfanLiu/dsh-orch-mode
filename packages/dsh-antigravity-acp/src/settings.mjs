@@ -1,3 +1,4 @@
+import manifest from '../package.json' with { type: 'json' }
 import { execFile } from 'node:child_process'
 import { accessSync, constants, statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -67,6 +68,7 @@ function quotaFields(value, depth = 0) {
 export function registerSettings(ctx, config, { agyPath, homeDir }, discover) {
   const handle = async (action, payload, signal) => {
     if (action === 'status') return ok({
+      version: manifest.version, warmSessionMs: config.warmSessionMs ?? 180000,
       configuredPath: config.agyPath || '', effectivePath: agyPath || '', available: isExecutable(agyPath),
       homeDir, customHome: Boolean(config.homeDir), appDataDir: config.appDataDir || 'agy-acp-probe', geminiDir: config.geminiDir || '.gemini',
       canSave: Boolean(ctx.get?.('configEditor') && ctx.fiber?.entry),
