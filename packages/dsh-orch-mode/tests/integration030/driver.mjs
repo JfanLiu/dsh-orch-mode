@@ -35,7 +35,7 @@ class Mock extends LlmAdapter {
       assert.equal(tools.includes('bash') || tools.includes('pwsh'), n >= 2, 'unexpected shell exposure for planner policy')
       assert.ok(!asText(req).includes(secret), 'the planner received raw shell evidence')
       if (n===6) return call('red-job','orch_work',{executor:'Red',instruction:'RED_CHECK'})
-      if (n===7) { assert.ok(last.includes('running'),last); return call('blue-job','orch_work',{executor:'Blue',instruction:'BLUE_CHECK'}) }
+      if (n===7) { assert.ok(last.includes('running'),last); return call('blue-job','orch_work',{executor:'Blue',task:'回归验收',instruction:'BLUE_CHECK'}) }
       if (n===8) { assert.ok(last.includes('running'),last); return call('wait-any','orch_wait',{mode:'any'}) }
       if (n===9) { assert.ok(last.includes('BLUE_DONE') && last.includes('Red'),last); return call('wait-all','orch_wait',{mode:'all'}) }
       if (n===10) { assert.ok(last.includes('aborted') && !last.includes('BLUE_DONE'),last); return call('tag-board','orch_manage',{action:'tag',executors:[{name:'Red',tags:[{text:'Review',color:'amber'}]},{name:'Blue',tags:[{text:'3/5'}]}]}) }
@@ -203,6 +203,12 @@ async function run(ctx, adapter) {
   assert.equal(red.status,'aborted');assert.equal(blue.status,'completed')
   assert.equal(red.tags[0].text,'Review');assert.equal(blue.tags[0].text,'3/5')
   assert.ok(!JSON.stringify(board.value).includes('BLUE_DONE'))
+  assert.equal(blue.task,'回归验收')
+  const timeline=await adapter.host.rpc('orch/board',{sessionId:parent,action:'timeline',executor:blue.id})
+  assert.deepEqual(timeline.value.items.map(item=>item.kind),['change','finish','start'])
+  assert.ok(timeline.value.items.every(item=>item.task==='回归验收'))
+  assert.ok(!JSON.stringify(timeline).includes('BLUE_CHECK'))
+  console.log('ORCH_TIMELINE_OK')
   console.log('ORCH_BOARD_OK')
   const redCard=await adapter.host.rpc('orch/activity',{sessionId:parent,callId:'red-job',summary:true})
   assert.equal(redCard.value.events.at(-1).executorName,'Red')

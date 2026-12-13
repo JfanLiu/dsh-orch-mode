@@ -82,6 +82,13 @@ export function openOrchStore(root, sessionId) {
     CREATE TABLE IF NOT EXISTS meter(role TEXT NOT NULL, id TEXT NOT NULL, operation TEXT NOT NULL, sample TEXT NOT NULL, at INTEGER, PRIMARY KEY(role,id));`)
   try { db.exec('ALTER TABLE meter ADD COLUMN at INTEGER') } catch {}
   const get = db.prepare('SELECT v FROM state WHERE k=?')
+  db.exec(`CREATE TABLE IF NOT EXISTS orch_timeline(seq INTEGER PRIMARY KEY AUTOINCREMENT, member TEXT NOT NULL, event TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS orch_member_history ON orch_timeline(member,seq)`)
+  const insertEvent=db.prepare('INSERT INTO orch_timeline(member,event) VALUES(?,?)')
+  const latestEvent=db.prepare('SELECT coalesce(max(seq),0) AS seq FROM orch_timeline')
+  const trimEvents=db.prepare('DELETE FROM orch_timeline WHERE seq <= ?')
+  const allEvents=db.prepare('SELECT seq,event FROM orch_timeline WHERE seq < ? ORDER BY seq DESC LIMIT 21')
+  const memberEvents=db.prepare('SELECT seq,event FROM orch_timeline WHERE member=? AND seq < ? ORDER BY seq DESC LIMIT 21')
   const receiptMeta = db.prepare("SELECT json_extract(v,'$.status') AS status,json_extract(v,'$.read') AS read FROM state WHERE k='team-receipt'")
   const put = db.prepare('INSERT OR REPLACE INTO state(k,v) VALUES (?,?)')
   const read = k => { const row = get.get(k); return row ? JSON.parse(row.v) : null }
@@ -200,7 +207,25 @@ export function openOrchStore(root, sessionId) {
   return {
     activity,
     team: () => read('executor-roster'),
-    saveTeam: value => save('executor-roster', value),
+    saveTeam(value, events=[]) {
+      if (!events.length) return save('executor-roster',value)
+      db.exec('SAVEPOINT orch_board')
+      try {
+        save('executor-roster',value)
+        for (const event of events) insertEvent.run(event.id,JSON.stringify(event))
+        trimEvents.run(latestEvent.get().seq-1000)
+        db.exec('RELEASE orch_board')
+      } catch (error) {
+        db.exec('ROLLBACK TO orch_board; RELEASE orch_board')
+        throw error
+      }
+    },
+    timelineVersion: () => latestEvent.get().seq,
+    timeline(member,before=Number.MAX_SAFE_INTEGER) {
+      const rows=member ? memberEvents.all(member,before) : allEvents.all(before)
+      const items=rows.slice(0,20).map(({seq,event})=>({seq,...JSON.parse(event)}))
+      return {items,before:rows.length>20 ? items.at(-1).seq : null,version:latestEvent.get().seq}
+    },
     activityOwner: call => read('activity-owner:' + call),
     indexActivity: (call, slot) => save('activity-owner:' + call,slot),
     lastRun: () => read('executor-last-run'),

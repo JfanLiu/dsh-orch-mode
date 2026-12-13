@@ -73,3 +73,28 @@ test('handoff remains unread until a successful matching DSH tool result; stale 
   next.acknowledge(session,{toolCallId:'success'})
   assert.equal((await next.wait(session,'any')).results.length,0)
 })
+
+import { setTags,trackRun } from '../src/orch-board.js'
+test('timeline persists public task and tag transitions, independently of handoffs and direct chat',async t=>{
+  const {open,close}=fixture(t),main=open(),{members}=planAdd(main,[{name:'Red'},{name:'Blue'}],true)
+  main.saveTeam({members})
+  const tag=tags=>setTags(main,[{name:'Red',tags}]),blue=open(members[1].id)
+  await trackRun(main,null,async()=>{
+    tag([{text:'待确认'}]);tag([{text:'待确认'}]);main.markChat()
+    await trackRun(blue,null,async()=>({status:'error'}),{main,member:members[1],task:'测试'})
+    setTags(main,[{name:'Red',task:'确认范围'}]);tag([{text:'已确认',color:'green'}]);tag([])
+    return {status:'completed',text:'sensitive handoff'}
+  },{main,member:members[0],task:'讨论方案'})
+  assert.throws(()=>setTags(main,[{name:'Red',task:'nope'},{name:'Blue',task:'bad\nlabel'}]))
+  assert.equal(main.timelineVersion(),8)
+  close(main);const restored=open(),red=restored.timeline(MAIN)
+  assert.deepEqual(red.items.map(e=>e.kind),['finish','change','change','change','change','start'])
+  assert.equal(red.items[0].task,'确认范围');assert.equal(red.items[1].before.tags[0].text,'已确认')
+  assert.equal(red.items[3].tags[0].text,'待确认');assert.equal(red.items.at(-1).task,'讨论方案')
+  assert.equal(restored.timeline(members[1].id).items[0].status,'error')
+  assert.ok(!JSON.stringify(red).includes('sensitive'))
+  for(let n=0;n<24;n++)setTags(restored,[{name:'Red',task:'t'+n}])
+  const first=restored.timeline(MAIN),second=restored.timeline(MAIN,first.before)
+  assert.equal(first.items.length,20);assert.equal(second.items.length,10);assert.equal(second.before,null)
+  assert.equal(new Set([...first.items,...second.items].map(m=>m.seq)).size,30)
+})

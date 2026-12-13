@@ -137,3 +137,19 @@ test('transient failures preserve the last board and never poison the menu; upda
   assert.equal(c.calls.filter(call => call.endpoint.endsWith('/state')).length, 1)
   off(); close()
 })
+
+test('history loads separately, detects repeated dispatch even when the final labels stay identical',async()=>{
+  let version=1
+  const c=mount(()=>({ok:true,value:{enabled:true,executors:[{...worker,task:'检查表单'}],version,items:[]}}))
+  const off=c.board.subscribe(()=>{})
+  await tick()
+  assert.equal(c.board.getSnapshot().version,1)
+  assert.equal(c.board.getSnapshot().members[0].task,'检查表单')
+  assert.equal(c.calls.length,1)
+  version=3
+  await c.fire()
+  assert.equal(c.board.getSnapshot().version,3)
+  await c.board.timeline('worker',15)
+  assert.deepEqual(c.calls.at(-1).payload,{action:'timeline',sessionId:'parent',executor:'worker',before:15})
+  off()
+})

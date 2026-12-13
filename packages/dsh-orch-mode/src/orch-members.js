@@ -1,5 +1,5 @@
 import { MAIN, roster, slotKey, memberOf, planAdd, validateRoster, authorize, invalid } from './orch-team.js'
-import { cleanTags, runState } from './orch-board.js'
+import { cleanTags, cleanTask, saveAnnotations, runState } from './orch-board.js'
 import { executorRoute } from './orch-executor.js'
 
 const modelKey = s => String(s ?? '').normalize('NFKC').toLowerCase().replace(/[\s_-]/g,'')
@@ -62,7 +62,10 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
     const db=storeFor(session),prev=db.team() ?? {}
     const grant=fromUI ? null : authorize(session,db,entries)
     const {members,added}=planAdd(db,entries,grant?.group ?? group)
-    if (!fromUI) added.forEach((m,i)=>{if(entries[i].tags!==undefined) m.tags=cleanTags(entries[i].tags)})
+    if (!fromUI) added.forEach((m,i)=>{
+      if(entries[i].tags!==undefined) m.tags=cleanTags(entries[i].tags)
+      if(entries[i].task!==undefined) m.task=cleanTask(entries[i].task)
+    })
     const grantSeq=grant?.seq ?? prev.grantSeq
     const models=catalog(),fallback=selection(db,models,session,agent)
     const assignments=requestedModels(grant?.wording,entries,models)
@@ -75,13 +78,15 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
       return target
     })
     if ((roster(db).length===1 && busy.has(session.id)) || added.some(m=>busy.has(key(session,m)))) throw invalid('Executor busy.')
+    if (fromUI && entries[0].reasoningEffort!=null && !controlsFor(db,'executor',executorRoute(routes[0].id),models).efforts.includes(entries[0].reasoningEffort)) throw invalid('Unsupported reasoning effort')
     added.forEach((m,i)=>{
       const dest=dbFor(session,m), target=routes[i], route=executorRoute(target.id)
       const opts=db.options('executor',route.provider,route.model)
       dest.select(target.id,false,undefined,route)
-      if (m.id!==MAIN && opts.reasoningEffort) dest.setOption('executor',route.provider,route.model,'reasoningEffort',opts.reasoningEffort)
+      const effort=fromUI ? entries[i].reasoningEffort ?? opts.reasoningEffort : opts.reasoningEffort
+      if (m.id!==MAIN && effort) dest.setOption('executor',route.provider,route.model,'reasoningEffort',effort)
     })
-    db.saveTeam({...prev,members,grantSeq})
+    saveAnnotations(db,{...prev,members,grantSeq})
   }
   function edit(session,agent,payload) {
     if (payload.action==='add') return add(session,agent,[payload],false,true)

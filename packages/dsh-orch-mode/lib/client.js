@@ -20,6 +20,8 @@ window.__ModuleLoader__.load({
 				orchBoard: "Executors",
 				orchBoardHint: "Open an Orchestrator session to see its executors.",
 				orchBoardLoading: "Loading executors…",
+				orchLatest: 'Latest task', orchCurrent: 'Current task', orchTimeline: 'Timeline', orchAllMembers: 'All', orchMoreEvents: 'Show earlier events',
+				orchNoEvents: 'Task and label changes will appear here.', orchStarted: 'Started', orchRetitled: 'Task updated', orchRelabeled: 'Labels changed', orchCleared: 'Cleared', orchAgain: 'Retry',
 				orchInterrupted: "Interrupted",
 				orchUnread: "Unread",
 				orchIntervened: "User intervened",
@@ -182,6 +184,8 @@ window.__ModuleLoader__.load({
 				orchBoard: "执行者",
 				orchBoardHint: "请在编排模式的主会话中查看执行者。",
 				orchBoardLoading: "正在读取执行者…",
+				orchLatest: '最近任务', orchCurrent: '当前任务', orchTimeline: '执行时间线', orchAllMembers: '全部', orchMoreEvents: '查看更早记录',
+				orchNoEvents: '暂无记录。派发任务或修改标签后，变化会显示在这里。', orchStarted: '开始', orchRetitled: '任务更新', orchRelabeled: '标签变更', orchCleared: '已清空', orchAgain: '重试',
 				orchInterrupted: "已中断",
 				orchUnread: "未读",
 				orchIntervened: "已介入",
@@ -528,11 +532,11 @@ window.__ModuleLoader__.load({
 			let members = [], stale = false, view = { members, stale }, timer, request, offs, running;
 			const visible = () => listeners.size && page?.visibilityState !== 'hidden' && (!generation || generation.getSnapshot())
 				&& !session.getSnapshot().removed && preset.getSnapshot() === ORCH_PRESET;
-			function publish(next, offline) {
-				if (offline === stale && JSON.stringify(next) === JSON.stringify(members)) return;
+			function publish(next, offline, version=view.version) {
+				if (offline === stale && version === view.version && JSON.stringify(next) === JSON.stringify(members)) return;
 				members = next;
 				stale = offline;
-				view = { members, stale };
+				view = { members, stale, version };
 				for (const fn of listeners) fn();
 			}
 			function cancel() {
@@ -549,7 +553,7 @@ window.__ModuleLoader__.load({
 					if (request !== current || !visible()) return;
 					if (!result?.ok || !Array.isArray(result.value?.executors)) throw Error('board');
 					const next = result.value.enabled ? readMembers(result.value.executors) : [];
-					publish(next, false);
+					publish(next, false, result.value.version);
 					if (result.value.enabled) onChange(next);
 				} catch {
 					if (request === current) publish(members, true);
@@ -568,6 +572,11 @@ window.__ModuleLoader__.load({
 			}
 			return {
 				getSnapshot: () => view,
+				async timeline(executor,before,signal) {
+					const result=await rpc('orch/board',{sessionId,action:'timeline',...(executor && {executor}),...(before && {before})},signal);
+					if (!result?.ok || !Array.isArray(result.value?.items)) throw Error('timeline');
+					return result.value;
+				},
 				adopt(next) {
 					if (!visible()) return;
 					cancel();
@@ -1504,7 +1513,8 @@ window.__ModuleLoader__.load({
 		//#region src/client/executor-roster.jsx
 		function teamPayload(action, member, fields = {}) {
 			const name = fields.name?.trim(), duty = fields.duty?.trim();
-			if (action === 'add') return { action, name, ...(duty ? { duty } : {}), ...(fields.model ? { model: fields.model } : {}) };
+			if (action === 'add') return { action, name, ...(duty ? { duty } : {}), ...(fields.model ? { model: fields.model } : {}),
+				...(fields.effort ? { reasoningEffort: fields.effort } : {}) };
 			const target = { action, executor: member.id };
 			if (action === 'stop') return { ...target, childId: member.childId };
 			if (action === 'rename') return { ...target, name };
@@ -1518,17 +1528,76 @@ window.__ModuleLoader__.load({
 			const efforts = model.reasoning?.efforts ?? directory?.reasoning?.efforts ?? active?.efforts ?? [];
 			return efforts.map(e => typeof e === 'string' ? { id: e, name: active?.effortNames?.[e] ?? e } : e).filter(e => text(e?.id));
 		}
-		function TeamEditor({ member, action, onSave, cancel, disabled, t, models, groups, controls }) {
+		// Same expandable seat rows as 1:1, but choices stay in the editor until confirmation.
+		function TeamPicker({ kind, label, items, value, fallback, expanded, expand, choose, disabled, t }) {
+			const [query, search] = react.useState('');
+			const trigger = react.useRef(null), options = react.useRef(null);
+			const selected = items.find(item => item.id === value);
+			const searchable = kind === 'model' || items.length >= 8;
+			const q = query.trim().toLowerCase();
+			const results = q ? items.filter(item => [item.label, item.providerName, item.id].join(' ').toLowerCase().includes(q)) : items;
+			const current = results.includes(selected) ? selected : results[0];
+			const close = () => { expand(null); trigger.current?.focus(); };
+			const pick = item => { choose(item.id); close(); };
+			react.useEffect(() => {
+				if (!expanded) { search(''); return; }
+				const list = options.current;
+				(list?.querySelector('input') ?? list?.querySelector('[tabindex="0"]'))?.focus();
+			}, [expanded]);
+			function navigate(e) {
+				if (e.nativeEvent?.isComposing || e.keyCode === 229) return;
+				if (e.key === 'Escape' && expanded) { e.stopPropagation(); e.preventDefault(); close(); return; }
+				const input = e.target.tagName === 'INPUT';
+				if (input && chatEnter(e)) { e.preventDefault(); if (results.length) pick(q ? results[0] : current); return; }
+				if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && (input || !['Home', 'End'].includes(e.key))) return;
+				e.preventDefault();
+				if (!expanded) { expand(kind); return; }
+				const buttons = Array.from(options.current.querySelectorAll('button:not(:disabled)'));
+				const index = buttons.indexOf(e.target);
+				if (e.key === 'ArrowUp' && index === 0 && searchable) { options.current.querySelector('input')?.focus(); return; }
+				const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1 : e.key === 'ArrowDown' ? index + 1 : index < 0 ? buttons.length - 1 : index - 1;
+				buttons[next]?.focus();
+			}
+			const display = selected ? [selected.label, selected.providerName].filter(Boolean).join(' · ') : fallback;
+			return el('div', { className: 'dshOrchTeamPicker', 'data-picker': kind, onKeyDown: navigate },
+				el('button', { type: 'button', ref: trigger, className: 'dshOrchSeatRow', disabled, 'aria-expanded': expanded,
+					'data-active': expanded ? '' : undefined, onClick: () => expand(expanded ? null : kind) },
+					el('span', { className: 'dshOrchSeatRowLabel' }, label),
+					el('span', { className: 'dshOrchSeatRowValue', title: display }, display),
+					el('span', { className: 'dshOrchSeatRowArrow', 'aria-hidden': true }, expanded ? '▴' : '▾')),
+				expanded && el('div', { className: 'dshOrchSeatOptions', ref: options, role: 'group', 'aria-label': label },
+					searchable && react_jsx_runtime.jsx('input', { type: 'search', className: 'dshOrchSeatSearch', disabled, value: query,
+						placeholder: kind === 'model' ? t('modelSearch') : label, 'aria-label': kind === 'model' ? t('modelSearch') : label,
+						onChange: e => search(e.target.value) }),
+					!results.length && el('span', { className: 'dshOrchSeatNote', role: 'status' }, `${label} · 0`),
+					el('div', { className: 'dshOrchTeamChoices' }, results.map(item => react_jsx_runtime.jsxs('button', {
+						type: 'button', className: 'dshOrchSeatOption', disabled, tabIndex: current === item ? 0 : -1,
+						'data-selected': selected === item ? '' : undefined, 'aria-pressed': selected === item, onClick: () => pick(item),
+						children: [el('span', { className: 'dshOrchSeatOptionName' }, item.label),
+							item.providerName && el('span', { className: 'dshOrchSeatOptionMeta' }, item.providerName),
+							selected === item && el('span', { 'aria-hidden': true }, '✓')]
+					}, item.id)))));
+		}
+		function TeamEditor({ member, action, onSave, cancel, disabled, t, models, groups, controls, primary }) {
 			const [name, setName] = react.useState(member?.name ?? '');
 			const [duty, setDuty] = react.useState('');
 			const [model, setModel] = react.useState(member?.selection ?? '');
 			const [effort, setEffort] = react.useState(member?.options?.reasoningEffort ?? '');
-			const selected = models.find(m => m.id === model);
-			const efforts = action === 'select' ? teamEfforts(selected, groups, controls) : [];
+			const [expanded, expand] = react.useState(null);
+			const adding = action === 'add';
+			const selected = models.find(m => m.id === (adding && !model ? primary : model));
+			const efforts = adding || action === 'select' ? teamEfforts(selected, groups, controls) : [];
+			const modelItems = models.map(m => ({ id: m.id, label: m.name ?? m.model, providerName: m.providerName ?? m.provider }));
+			if (adding) modelItems.unshift({ id: '', label: t('orchTeamInherit') });
+			const effortItems = [{ id: '', label: t('orchInherit') }, ...efforts.map(e => ({ id: e.id, label: e.name ?? e.id }))];
+			const picker = (kind, key, items, value, choose, fallback) => react_jsx_runtime.jsx(TeamPicker, {
+				kind, label: t(key), items, value, choose, fallback, expanded: expanded === kind, expand, disabled, t
+			}, kind);
 			const chooseName = action === 'rename' || action === 'add';
 			const submit = () => onSave(teamPayload(action, member, { name, duty, model, effort: efforts.length > 0 ? effort : undefined }));
 			const invalid = disabled || chooseName && (!name.trim() || name.trim() === member?.name)
-				|| action === 'remove' && (member.busy || member.id === 'main') || action === 'select' && !selected;
+				|| action === 'remove' && (member.busy || member.id === 'main') || (action === 'select' || adding && model) && !selected
+				|| efforts.length > 0 && !effortItems.some(item => item.id === effort);
 			const input = (key, value, change, maxLength) => react_jsx_runtime.jsx('input', { className: 'dshOrchInput',
 				'aria-label': t(key), placeholder: t(key), value, maxLength, disabled, onChange: e => change(e.target.value),
 				onKeyDown: e => { if (chatEnter(e)) { e.preventDefault(); if (!invalid) submit(); } } });
@@ -1536,15 +1605,10 @@ window.__ModuleLoader__.load({
 				action === 'remove' && el('span', null, fill(t('orchTeamConfirm'), { name: member.name })),
 				chooseName && input('orchTeamName', name, setName, 40),
 				action === 'add' && input('orchTeamDuty', duty, setDuty, 300),
-				(action === 'select' || action === 'add') && el('select', { className: 'dshOrchInput',
-					'aria-label': t('orchExecutorLabel'), value: model, disabled,
-					onChange: e => { setModel(e.target.value); setEffort(''); } },
-					action === 'add' ? el('option', { value: '' }, t('orchTeamInherit')) : !selected && el('option', { value: model, disabled: true }, member.model || t('orchChooseExecutor')),
-					models.map(m => react_jsx_runtime.jsx('option', { value: m.id, children: `${m.providerName ?? m.provider} · ${m.name}` }, m.id))),
-				efforts.length > 0 && el('select', { className: 'dshOrchInput', value: effort, disabled,
-					'aria-label': t('orchExecutorEffort'), onChange: e => setEffort(e.target.value) },
-					el('option', { value: '' }, t('orchInherit')),
-					efforts.map(e => react_jsx_runtime.jsx('option', { value: e.id, children: e.name ?? e.id }, e.id))),
+				(action === 'select' || adding) && picker('model', 'orchExecutorLabel', modelItems, model, id => {
+					if (id !== model) { setModel(id); setEffort(''); }
+				}, member?.model || t('orchChooseExecutor')),
+				efforts.length > 0 && picker('effort', 'orchExecutorEffort', effortItems, effort, setEffort, effort),
 				el('div', { className: 'dshOrchSeatConfirmActions' },
 					el('button', { type: 'button', className: 'dshOrchButton', onClick: cancel, disabled }, t('orchTeamCancel')),
 					el('button', { type: 'button', className: 'dshOrchButton', 'data-danger': action === 'remove' || undefined,
@@ -1555,6 +1619,55 @@ window.__ModuleLoader__.load({
 			if (!props.available || !props.store?.board || !props.childView && preset && preset !== ORCH_PRESET)
 				return el('div', { className: 'dshOrchBoardEmpty' }, props.t('orchBoardHint'));
 			return react_jsx_runtime.jsx(ExecutorBoard, props, props.sessionId);
+		}
+		function Timeline({board,members,version,t}) {
+			const [chosen,choose]=react.useState('');
+			const filter=members.some(m=>m.id===chosen) ? chosen : '';
+			return el('section',{className:'dshOrchTimeline','aria-label':t('orchTimeline')},
+				el('div',{className:'dshOrchTimelineHead'},el('strong',null,t('orchTimeline')),
+					members.length>1 && el('div',{className:'dshOrchFilters'},[{id:'',name:t('orchAllMembers')},...members].map(m=>
+						react_jsx_runtime.jsx('button',{type:'button','aria-pressed':filter===m.id,onClick:()=>choose(m.id),children:m.name},m.id)))),
+				version===0 ? el('p',{className:'dshOrchBoardMeta'},t('orchNoEvents')) : react_jsx_runtime.jsx(TimelineRows,{board,filter,version,t},filter));
+		}
+		function timelineRow(item,t) {
+			const previous=item.before, renamed=previous && previous.task!==item.task;
+			const [status,tone]=item.kind==='change' ? [renamed?'orchRetitled':'orchRelabeled','purple'] : item.kind==='start' ? ['orchStarted','blue'] : memberStates[item.status] ?? memberStates.error;
+			const date=new Date(item.at), clock=date.toLocaleDateString(undefined,{month:'2-digit',day:'2-digit'})+' '+formatClock(item.at);
+			const removed=(previous?.tags??[]).filter(old=>!item.tags.some(tag=>old.text===tag.text && old.color===tag.color));
+			const chip=(tag,del)=>react_jsx_runtime.jsx(del?'del':'span',{className:'dshOrchTag','data-tone':tag.color,children:tag.text},String(del)+tag.text);
+			return react_jsx_runtime.jsxs('li',{className:'dshOrchEvent','data-tone':tone,'data-kind':item.kind,children:[
+				el('time',{dateTime:date.toISOString(),title:date.toLocaleString()},clock),
+				el('div',{className:'dshOrchEventBody'},el('strong',null,item.name),el('span',{className:'dshOrchAction'},t(status)),
+					renamed && previous.task && el('del',null,previous.task),renamed && previous.task && ' → ',
+					(item.task || renamed) && el('span',{className:'dshOrchEventTask'},item.task || t('orchCleared')),
+					item.kind==='finish' && Number.isFinite(item.startedAt) && el('span',{className:'dshOrchBoardMeta'},`${Math.max(0,item.at-item.startedAt)/1000 < 1 ? '<1' : Math.round((item.at-item.startedAt)/1000)} s`),
+					removed.map(tag=>chip(tag,true)),removed.length>0 && ' → ',item.kind==='change' && item.tags.map(tag=>chip(tag,false)),
+					removed.length>0 && !item.tags.length && el('span',{className:'dshOrchBoardMeta'},t('orchCleared')))
+			]},item.seq);
+		}
+		function TimelineRows({board,filter,version,t}) {
+			const [page,setPage]=react.useState(null), [cursor,setCursor]=react.useState(null), [retry,reload]=react.useState(0);
+			const [error,fail]=react.useState(false), [pending,setPending]=react.useState(false);
+			const lastVersion=react.useRef(version);
+			react.useEffect(()=>{
+				const control=new AbortController(), before=lastVersion.current===version ? cursor : null;
+				lastVersion.current=version;
+				setPending(true);fail(false);
+				board.timeline(filter,before,control.signal).then(next=>{
+					if (control.signal.aborted) return;
+					setPage(old=>{
+						if (!old?.items.length || !next.items.length && !before) return next;
+						if (before) return {...next,items:[...old.items,...next.items.filter(e=>e.seq<old.items.at(-1).seq)]};
+						if (!next.items.some(e=>e.seq===old.items[0].seq)) return next;
+						return {...old,items:[...next.items.filter(e=>e.seq>old.items[0].seq),...old.items].slice(0,1000)};
+					});
+				}).catch(()=>{if(!control.signal.aborted)fail(true)}).finally(()=>{if(!control.signal.aborted)setPending(false)});
+				return ()=>control.abort();
+			},[board,filter,version,cursor,retry]);
+			return el('div',{'aria-busy':pending},
+				page?.items.length ? el('ol',null,page.items.map(item=>timelineRow(item,t))) : !error && el('p',{className:'dshOrchBoardMeta'},t(page?'orchNoEvents':'orchBoardLoading')),
+				error && el('button',{className:'dshOrchButton',type:'button',onClick:()=>reload(v=>v+1)},t('orchCardOffline')+' · '+t('orchAgain')),
+				!!page?.before && !error && el('button',{className:'dshOrchButton',type:'button',disabled:pending,onClick:()=>{setCursor(page.before);reload(v=>v+1)}},t('orchMoreEvents')));
 		}
 		function BoardSettings({store,state,t,sessionId,modelDirectories}) {
 			const dir=findModelDirectory(modelDirectories,sessionId);
@@ -1567,7 +1680,7 @@ window.__ModuleLoader__.load({
 			const {board}=store;
 			const state=react.useSyncExternalStore(store.subscribe,store.getSnapshot,store.getSnapshot);
 			const [manage,setManage]=react.useState(false);
-			const { members, stale } = react.useSyncExternalStore(board.subscribe, board.getSnapshot, board.getSnapshot);
+			const { members, stale, version } = react.useSyncExternalStore(board.subscribe, board.getSnapshot, board.getSnapshot);
 			if (!members.length) return el('div', { className: 'dshOrchBoardEmpty', role: 'status' }, t(stale ? 'orchCardOffline' : 'orchBoardLoading'));
 			const card = m => {
 				const [label, tone] = memberStates[m.status];
@@ -1583,6 +1696,7 @@ window.__ModuleLoader__.load({
 					children: [
 						el('span', { className: 'dshOrchIdentity' }, el('strong', null, m.name),
 							el('span', { className: 'dshOrchStatus', 'data-tone': tone }, t(label))),
+						m.task && el('span',{className:'dshOrchTask'},el('small',null,t(m.busy && m.startedAt?'orchCurrent':'orchLatest')),el('strong',null,m.task)),
 						m.tags.length > 0 && el('span', { className: 'dshOrchTags' }, m.tags.map(({ text, color }, i) =>
 							react_jsx_runtime.jsx('span', { className: 'dshOrchTag', 'data-tone': color, children: text }, i))),
 						m.duty && el('span', { className: 'dshOrchDuty' }, m.duty),
@@ -1598,7 +1712,8 @@ window.__ModuleLoader__.load({
 				el('div', { className: 'dshOrchBoardHead' }, fill(t('orchTeamCount'), { n: members.length }),
 					stale && el('span', { role: 'status' }, t('orchCardOffline')),
 					state.enabled && el('button',{type:'button',className:'dshOrchButton dshOrchManageToggle','aria-pressed':manage,onClick:()=>setManage(v=>!v)},t(manage?'orchOverview':'orchManage'))),
-				manage && state.enabled ? el('div',{className:'dshOrchSettingsPage'},react_jsx_runtime.jsx(BoardSettings,{store,state,t,sessionId,modelDirectories})) : el('div', { className: 'dshOrchBoardGrid' }, members.map(card)));
+				manage && state.enabled ? el('div',{className:'dshOrchSettingsPage'},react_jsx_runtime.jsx(BoardSettings,{store,state,t,sessionId,modelDirectories})) : el('div', { className: 'dshOrchBoardGrid' }, members.map(card)),
+				!manage && Number.isSafeInteger(version) && react_jsx_runtime.jsx(Timeline,{board,members,version,t}));
 		}
 		function TeamRoster({ t, state, store, groups, wide }) {
 			const [editing, edit] = react.useState(null), [error, fail] = react.useState(null);
@@ -1622,7 +1737,8 @@ window.__ModuleLoader__.load({
 				} finally { active.current = false; pendingSet(false); }
 			}
 			const editor = member => editing && editing.id === member?.id && react_jsx_runtime.jsx(TeamEditor, {
-				member, action: editing.action, onSave: save, cancel: () => choose(null), disabled, t, models, groups, controls: state.controls.executor
+				member, action: editing.action, onSave: save, cancel: () => choose(null), disabled, t, models, groups, controls: state.controls.executor,
+				primary: members.find(m => m.id === 'main')?.selection ?? state.executor
 			}, `${editing.id}:${editing.action}`);
 			const action = (member, kind, label) => el('button', { type: 'button', className: 'dshOrchTeamAction', disabled,
 				'aria-label': `${t(label)} · ${member.name}`, onClick: () => kind === 'stop' ? save(teamPayload(kind, member)) : choose(kind, member) }, t(label));
@@ -2573,6 +2689,28 @@ window.__ModuleLoader__.load({
 .dshOrchBoard [data-tone=amber]{--tone:#e29718}
 .dshOrchBoard [data-tone=purple]{--tone:#a376ed}
 .dshOrchTags{gap:6px}
+.dshOrchTask{display:flex;align-items:baseline;gap:9px;border-radius:8px;padding:9px 10px;background:color-mix(in srgb,#438afa 8%,transparent);line-height:1.5}
+.dshOrchTask small{flex:none;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dshOrchTask strong{font-size:14px;font-weight:600;overflow-wrap:anywhere}
+.dshOrchTimeline{max-width:1056px;margin:32px auto 0;padding:20px 0 16px;border-top:1px solid var(--dsw-alias-border-l1);container-type:inline-size;overflow-wrap:anywhere}
+.dshOrchTimelineHead,.dshOrchFilters,.dshOrchEventBody{display:flex;flex-wrap:wrap;align-items:center;gap:7px 10px}
+.dshOrchTimelineHead{justify-content:space-between;margin-bottom:16px;font-size:16px}
+.dshOrchFilters{gap:4px}
+.dshOrchFilters button{appearance:none;border:1px solid transparent;background:transparent;font:inherit;font-weight:500;line-height:19px;font-size:13px;padding:5px 10px;cursor:pointer;border-radius:8px;color:var(--dsw-alias-label-secondary);max-width:100%}
+.dshOrchFilters button:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dshOrchTimeline .dshOrchFilters button[aria-pressed=true]{border-color:color-mix(in srgb,#438afa 18%,transparent)}
+.dshOrchFilters button:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dshOrchFilters button[aria-pressed=true]{background:color-mix(in srgb,#438afa 12%,transparent);color:color-mix(in srgb,#438afa 66%,var(--dsw-alias-label-primary));font-weight:600}
+.dshOrchTimeline ol{list-style:none;padding:0;margin:0}
+.dshOrchEvent{display:grid;grid-template-columns:124px minmax(0,1fr);position:relative;gap:4px 12px;padding:6px 0 16px 24px;line-height:24px;font-size:13px}
+.dshOrchEvent:before{content:'';position:absolute;left:3px;top:14px;width:8px;height:8px;border-radius:50%;background:var(--tone);box-shadow:0 0 0 3px color-mix(in srgb,var(--tone) 14%,transparent)}
+.dshOrchEvent:not(:last-child):after{content:'';position:absolute;left:6.5px;top:26px;bottom:-10px;width:1px;background:var(--dsw-alias-border-l1)}
+.dshOrchEvent time,.dshOrchEvent del{font-size:12px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.dshOrchEvent .dshOrchTag{font-size:12px;line-height:18px;padding:2px 7px;border:none}
+.dshOrchEvent del.dshOrchTag{background:var(--dsw-alias-interactive-bg-hover);font-weight:400}
+.dshOrchAction{color:color-mix(in srgb,var(--tone) 62%,var(--dsw-alias-label-primary));font-weight:550}
+.dshOrchEventTask{font-size:14px}
+@container (max-width:560px){.dshOrchEvent{grid-template-columns:minmax(0,1fr)}.dshOrchFilters{gap:3px}.dshOrchFilters button{padding:4px 7px}.dshOrchEventBody{gap:5px 8px}}
 .dshOrchTag,.dshOrchStatus{font-size:13px;font-weight:600;color:color-mix(in srgb,var(--tone) 46%,var(--dsw-alias-label-primary))}
 .dshOrchTag{border-radius:6px;padding:2px 8px;background:color-mix(in srgb,var(--tone) 19%,transparent);border-inline-start:3px solid var(--tone)}
 .dshOrchStatus{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
@@ -2718,6 +2856,20 @@ window.__ModuleLoader__.load({
 .dshOrchTeamAction{font:inherit;color:var(--dsw-alias-label-secondary);background:none;border:0;cursor:pointer;border-radius:6px;padding:4px 8px;font-size:12px}
 .dshOrchTeamAction:not(:disabled):hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dshOrchTeamAction:disabled{cursor:default;opacity:.55}
+.dshOrchTeam .dshOrchSeatConfirm{min-width:0;grid-template-columns:minmax(0,1fr)}
+.dshOrchTeamPicker{min-width:0;container-type:inline-size}
+.dshOrchTeam .dshOrchTeamPicker>.dshOrchSeatRow{margin:0;justify-content:flex-start;border:1px solid var(--dsw-alias-border-l1);min-height:34px}
+.dshOrchTeamPicker .dshOrchSeatOptions{min-width:0;padding:4px 0}
+.dshOrchTeamChoices{max-height:min(248px,32dvh);overflow:auto;overscroll-behavior:contain;scrollbar-width:thin}
+.dshOrchTeamPicker .dshOrchSeatOption{min-height:34px}
+.dshOrchTeamPicker .dshOrchSeatOptionMeta{flex:0 1 auto;min-width:0;max-width:44%;overflow-wrap:anywhere;white-space:normal}
+.dshOrchTeamPicker .dshOrchSeatOptionName{white-space:normal;overflow-wrap:anywhere}
+.dshOrchTeamPicker :is(.dshOrchSeatOption,.dshOrchSeatSearch):focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
+@container (max-width:340px){
+  .dshOrchTeamPicker :is(.dshOrchSeatRow,.dshOrchSeatOption){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 6px}
+  .dshOrchTeamPicker .dshOrchSeatRowValue,.dshOrchTeamPicker .dshOrchSeatOptionMeta{grid-column:1;max-width:100%;text-align:start;white-space:normal;overflow-wrap:anywhere}
+  .dshOrchTeamPicker [aria-hidden=true]{grid-column:2;grid-row:1 / span 2}
+}
 .dshOrchTeam [data-danger=true]{color:var(--dsw-alias-state-error-primary)}
 .dshOrchTeam .dshOrchInput{min-width:0}
 .dshOrchSeatGroup+.dshOrchSeatGroup{border-block-start:1px solid var(--dsw-alias-border-l1);margin-block-start:4px;padding-block-start:6px}

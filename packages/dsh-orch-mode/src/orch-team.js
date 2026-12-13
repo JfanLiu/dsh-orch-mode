@@ -40,6 +40,7 @@ export function planAdd(db, entries, group) {
   const prior = reuse ? members.shift() : null
   const added = entries.map(({name,duty}, i)=>({ id:reuse && !i ? MAIN : randomUUID(), name, duty:duty ?? '' }))
   if (prior?.tags) added[0].tags=prior.tags
+  if (prior?.task) added[0].task=prior.task
   return { members:validateRoster([...members,...added]), added }
 }
 
