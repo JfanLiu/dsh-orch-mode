@@ -16,6 +16,8 @@ class Mock extends LlmAdapter {
   child = null
   failures = []
   started = Promise.withResolvers()
+  shellComplete = Promise.withResolvers()
+  releaseOne = Promise.withResolvers()
   kids = new Map()
   async listModels() { return Promise.all([model, 'planner-b', 'executor-b'].map(id => this.resolveModel(provider, id))) }
   async resolveModel(_, id) { return { provider, id, name: id, context: { contextWindow: id === 'executor-b' ? 65536 : 262144 }, defaultMaxTokens: 4096 } }
@@ -31,6 +33,32 @@ class Mock extends LlmAdapter {
     const guidance = JSON.stringify([req.systemPrompt,req.system,req.messages]).includes('The executor board is for the user')
     assert.equal(guidance,req.sessionId===parent,'progress guidance must reach the planner only')
     if (req.sessionId === parent) {
+      // Additional wait/inspect steps leave the original scenario numbering intact.
+      const prior=previous?.toolCallId
+      if(prior==='work-0' || prior==='work-2') {
+        assert.ok(last.includes('running') && !last.includes('HANDOFF_'),last)
+        return call('collect-'+prior,'orch_wait',{mode:'all',timeout_ms:prior==='work-0'?10:10000})
+      }
+      if(prior==='collect-work-0') {
+        assert.ok(JSON.parse(previous.content[0].text).timedOut,last)
+        return call('inspect-one','orch_manage',{action:'list'})
+      }
+      if(prior==='inspect-one') {
+        const one=JSON.parse(previous.content[0].text).executors[0]
+        assert.ok(one.busy && one.progress.toolCalls===1 && one.progress.elapsed_ms>=0,last)
+        assert.equal(one.progress.lastAction.phase,'succeeded');assert.ok(!last.includes(secret))
+        this.releaseOne.resolve()
+        console.log('ORCH_ONE_SOFT_WAIT_OK')
+        return call('rejoin-one','orch_wait',{mode:'any'})
+      }
+      if(prior==='red-job') {
+        assert.ok(last.includes('running'),last)
+        return call('wait-red-briefly','orch_wait',{mode:'target',executor:'Red',timeout_ms:10})
+      }
+      if(prior==='wait-red-briefly') {
+        assert.ok(JSON.parse(previous.content[0].text).timedOut,last)
+        console.log('ORCH_DISPATCH_AFTER_TIMEOUT_OK')
+      }
       const n = this.plannerCalls++
       console.log('planner', n, tools.join(' '))
       assert.ok(tools.includes('orch_work') && tools.includes('context'), 'missing planner tools')
@@ -124,7 +152,11 @@ class Mock extends LlmAdapter {
           await this.started.promise
           if (red) { if(!req.signal.aborted)await new Promise(r=>req.signal.addEventListener('abort',r,{once:true}));return }
         }
-        const expected = !planner && n>=5 ? 'executor-b' : planner ? (n === 1 ? 'planner-b' : model) : (n === 1 ? 'executor-b' : model)
+        const prior=planner && req.messages.findLast(m=>m.role==='tool')?.toolCallId
+        if(!planner && n===1) {this.shellComplete.resolve();await this.releaseOne.promise}
+        if(prior==='collect-work-0') await this.shellComplete.promise
+        const switching=prior==='work-0' || prior==='collect-work-0'
+        const expected = !planner && n>=5 ? 'executor-b' : planner ? (switching ? req.model : n === 1 ? 'planner-b' : model) : (n === 1 ? 'executor-b' : model)
         assert.equal(req.model, expected)
         assert.equal(this.ctx.sessions.get(req.sessionId).requestHeader().config.model, expected)
         if (!planner && n === 0) {

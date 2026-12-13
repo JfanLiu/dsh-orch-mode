@@ -1,0 +1,3 @@
+# Unified dispatch
+
+`orch_work` always submits one mailbox job, including the single member. Single-member planners normally immediately `orch_wait`; teams may keep scheduling. A `timeout_ms` on any/all/target is a soft monotonic deadline for the whole call (default 60000 ms; 1–900000); `poll` and `cancel` retain their existing semantics. Deliver ready results at timeout and acknowledge only after the tool result commits. No timers while idle. Do not weaken the final foreground join, change the existing execution safety limit, auto-enable cross-turn work or expose private tool arguments in list. Direct human chats and legacy internal calls are not planner submissions.

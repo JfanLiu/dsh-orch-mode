@@ -16,10 +16,36 @@ function fixture() {
     mail.begin(dbs[i],key,members[i],key,()=>d.promise,()=>busy.delete(key),background)
     return d
   }
-  const wait=(mode,name)=>join.wait(session,mode,control.signal,'call',name)
+  const wait=(mode,name,ms)=>join.wait(session,mode,control.signal,'call',name,ms)
   const stop=()=>join.stopping({agent,signal:control.signal})
   return {join,agent,session,messages,control,start,wait,stop,pending,dbs,busy,ack:()=>mail.acknowledge(session,{toolCallId:'call'})}
 }
+
+test('all on a soft timeout returns only completed results, then accepts more work',async()=>{
+  const f=fixture(),a=f.start(0),b=f.start(1)
+  const waiting=f.wait('all',undefined,12)
+  a.resolve({status:'completed',text:'one',checkpoint:'cp:1',changedFiles:['a']})
+  const partial=await waiting
+  assert.ok(partial.timedOut);assert.deepEqual(partial.running,['B'])
+  assert.deepEqual(partial.results.map(r=>r.task),['A']);assert.equal(partial.results[0].checkpoint,'cp:1')
+  assert.ok(!f.dbs[0].receipt().read);f.ack();assert.ok(f.dbs[0].receipt().read)
+  assert.equal(f.busy.get('B').signal.aborted,false)
+  const c=f.start(2);c.resolve({status:'completed',text:'three'})
+  const next=await f.wait('any');assert.equal(next.timedOut,false);assert.deepEqual(next.results.map(r=>r.task),['C']);f.ack()
+  b.resolve({status:'completed',text:'two'});await f.stop();assert.match(f.messages[0].content[0].text,/two/)
+})
+
+test('target and any can wake without cancellation, invalid timeout has no effects',async()=>{
+  const f=fixture(),a=f.start(0)
+  for(const ms of [null,0,-2,1.1,900001,'5']) assert.throws(()=>f.wait('any',undefined,ms),/timeout_ms/)
+  for(const mode of ['poll','cancel']) assert.throws(()=>f.wait(mode,'A',10),/timeout_ms/)
+  for(const [mode,name] of [['target','A'],['any',undefined]]) {
+    assert.deepEqual(await f.wait(mode,name,5),{running:['A'],results:[],timedOut:true})
+    f.ack();assert.equal(f.dbs[0].receipt().status,'running');assert.equal(f.busy.get('A').signal.aborted,false)
+  }
+  a.resolve({status:'completed'});assert.equal((await f.wait('all')).timedOut,false);f.ack()
+  assert.deepEqual(await f.wait('any'),{running:[],results:[],timedOut:false})
+})
 
 test('poll never consumes; target leaves unrelated unread failures for automatic collection',async()=>{
   const f=fixture(),a=f.start(0),b=f.start(1)

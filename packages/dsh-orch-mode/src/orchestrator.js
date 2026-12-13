@@ -81,7 +81,7 @@ export function apply(ctx, config = {}) {
   })
   ctx.tools.register(defineTool({
     name: 'orch_manage',
-    description: 'List executors/models; create only on explicit human request (omit unspecified models). Tag existing executors freely with visible progress, milestones or blockers as work evolves. tag replaces only supplied fields: tags ([] clears), task (latest public title; empty clears). Keep labels current on handoff. Tags are annotations, not runtime state. Do not include secrets.',
+    description: 'List executors/models, elapsed time, call counts and last tool phase without consuming results; create only on explicit human request (omit unspecified models). Tag existing executors freely with visible progress, milestones or blockers as work evolves. tag replaces only supplied fields: tags ([] clears), task (latest public title; empty clears). Keep labels current on handoff. Tags are annotations, not runtime state. Do not include secrets.',
     parameters: {
       action: {type:'string',enum:['list','create','tag'],required:true},
       executors: {type:'array',items:{type:'object',properties:{
@@ -100,17 +100,21 @@ export function apply(ctx, config = {}) {
   }))
   ctx.tools.register(defineTool({
     name:'orch_wait',
-    description:'Join team work before answering. any (default): collect ready results once one finishes. all: join all. target: join named executor. poll: immediate status only, no consumption. cancel: stop one named delegation and collect its outcome. Check errors; never silently retry writes. Use ask_user_question if a decision is needed during work.',
-    parameters:{mode:{type:'string',enum:['any','all','target','poll','cancel']},executor:{type:'string',description:'Name for target/cancel; optional for poll.'}},timeoutMs:920000,
+    description:'Collect work before answering. any (default): wait for one; all: wait for all; target: wait for a named executor. On timedOut, process partial results; running tasks continue. Inspect progress with orch_manage list, schedule independent work or wait again. Never resubmit on timeout. poll: immediate status without consumption. cancel: stop one named delegation and collect its outcome.',
+    parameters:{
+      mode:{type:'string',enum:['any','all','target','poll','cancel']},
+      executor:{type:'string',description:'Name for target/cancel; optional for poll.'},
+      timeout_ms:{type:'integer',description:'Soft deadline in ms for any/all/target only (1–900000, default 60000). Does not cancel work.'},
+    },timeoutMs:920000,
     isConcurrencySafe:()=>false,
-    async execute({mode,executor},{agent,signal,callId}) {
-      try { return JSON.parse(JSON.stringify(await host.wait(agent,mode,signal,callId,executor))) }
+    async execute({mode,executor,timeout_ms},{agent,signal,callId}) {
+      try { return JSON.parse(JSON.stringify(await host.wait(agent,mode,signal,callId,executor,timeout_ms))) }
       catch(error) { if (error.code==='invalid-input') return {error:error.message}; throw error }
     },output,
   }))
   ctx.tools.register(defineTool({
     name: 'orch_work',
-    description: 'Delegate one coherent, outcome-focused brief to the persistent executor. Keep detailed inspection and multi-step execution in the executor; one executor returns a handoff; in teams this dispatches immediately. Use orch_wait after dispatching. Keep parallel writes disjoint.',
+    description: 'Start a task and immediately return its ID, not its outcome. With one executor normally call orch_wait next to finish the request in this turn. With multiple executors schedule independent work before or between waits. One task per executor; collect each result before reusing it. Keep parallel writes disjoint.',
     parameters: {
       executor: {type:'string',description:'Required by name when multiple executors exist.'},
       background: {type:'boolean',description:'Teams only. Omit unless the user explicitly asks to run in the background beyond this turn. Report pending work; no automatic wakeup.'},
