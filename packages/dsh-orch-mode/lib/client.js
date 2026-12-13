@@ -17,7 +17,9 @@ window.__ModuleLoader__.load({
 				orchTeamName: "Name",
 				orchTeamDuty: "Responsibility (optional)",
 				orchTeamIdle: "Idle",
-				orchBoard: "Executor board",
+				orchBoard: "Executors",
+				orchBoardHint: "Open an Orchestrator session to see its executors.",
+				orchBoardLoading: "Loading executors…",
 				orchInterrupted: "Interrupted",
 				orchUnread: "Unread",
 				orchIntervened: "User intervened",
@@ -65,7 +67,7 @@ window.__ModuleLoader__.load({
 				orchCardOffline: "Reconnecting…",
 				orchChatOpen: "Open executor conversation",
 				orchChatTitle: "Executor conversation",
-				orchChatBack: "Back to planner",
+				orchOverview: "Overview", orchChatBack: "Back to planner",
 				orchChatUser: "You",
 				orchChatTool: "Tool",
 				orchChatEarlier: "Load earlier messages",
@@ -177,7 +179,9 @@ window.__ModuleLoader__.load({
 				orchTeamName: "名称",
 				orchTeamDuty: "职责（选填）",
 				orchTeamIdle: "空闲",
-				orchBoard: "执行者看板",
+				orchBoard: "执行者",
+				orchBoardHint: "请在编排模式的主会话中查看执行者。",
+				orchBoardLoading: "正在读取执行者…",
 				orchInterrupted: "已中断",
 				orchUnread: "未读",
 				orchIntervened: "已介入",
@@ -225,7 +229,7 @@ window.__ModuleLoader__.load({
 				orchCardOffline: "正在重连…",
 				orchChatOpen: "打开执行者会话",
 				orchChatTitle: "执行者会话",
-				orchChatBack: "返回编排会话",
+				orchOverview: "概览", orchChatBack: "返回编排会话",
 				orchChatUser: "你",
 				orchChatTool: "工具",
 				orchChatEarlier: "加载更早的消息",
@@ -518,7 +522,7 @@ window.__ModuleLoader__.load({
 				})) : []
 			}));
 		}
-		// Header and open roster share a single lightweight reader, independent of model catalogs.
+		// Executor view and open roster share a single lightweight reader, independent of model catalogs.
 		function createBoard(rpc, sessionId, session, preset, generation, page, onChange) {
 			const listeners = new Set();
 			let members = [], stale = false, view = { members, stale }, timer, request, offs, running;
@@ -1546,57 +1550,60 @@ window.__ModuleLoader__.load({
 					el('button', { type: 'button', className: 'dshOrchButton', 'data-danger': action === 'remove' || undefined,
 						onClick: submit, disabled: invalid }, t(action === 'remove' ? 'orchTeamRemove' : action === 'add' ? 'orchTeamAdd' : 'orchTeamApply'))));
 		}
-		function hasBoard(members) {
-			return showTeam(members) || members.some(m => m.tags?.length || m.childId || m.busy || m.unread || m.intervened || m.status && m.status !== 'idle');
-		}
-		function memberIdentity(m, t) {
-			const [label, tone] = memberStates[m.busy ? 'running' : m.status] ?? memberStates.idle;
-			return el('span', { className: 'dshOrchIdentity' },
-				el('strong', null, m.name),
-				(m.tags ?? []).map(({ text, color }, i) => react_jsx_runtime.jsx('span', { className: 'dshOrchTag', 'data-tone': color, children: text }, i)),
-				el('span', { className: 'dshOrchStatus', 'data-tone': tone }, t(label)),
-				!!m.unread && el('span', { className: 'dshOrchFlag' }, t('orchUnread')),
-				!!m.intervened && el('span', { className: 'dshOrchFlag' }, t('orchIntervened')));
-		}
-		function BoardHeader(props) {
-			if (!props.available || !props.store?.board) return null;
+		function BoardView(props) {
+			const preset = props.useProjection?.('agentPreset');
+			if (!props.available || !props.store?.board || !props.childView && preset && preset !== ORCH_PRESET)
+				return el('div', { className: 'dshOrchBoardEmpty' }, props.t('orchBoardHint'));
 			return react_jsx_runtime.jsx(ExecutorBoard, props, props.sessionId);
 		}
-		function ExecutorBoard({ t, store: { board }, openChat }) {
+		function BoardSettings({store,state,t,sessionId,modelDirectories}) {
+			const dir=findModelDirectory(modelDirectories,sessionId);
+			const native=react.useMemo(()=>bindModelDirectory(dir),[dir]);
+			const directory=react.useSyncExternalStore(native.subscribe,native.getSnapshot,native.getServerSnapshot);
+			react.useEffect(()=>{native.load();store.refresh?.(true,true)},[native,store]);
+			return react_jsx_runtime.jsx(TeamRoster,{state,t,store,groups:directory?.groups,wide:true});
+		}
+		function ExecutorBoard({ t, store, openChat, sessionId, modelDirectories }) {
+			const {board}=store;
+			const state=react.useSyncExternalStore(store.subscribe,store.getSnapshot,store.getSnapshot);
+			const [manage,setManage]=react.useState(false);
 			const { members, stale } = react.useSyncExternalStore(board.subscribe, board.getSnapshot, board.getSnapshot);
-			const dialog = react.useRef(null);
-			if (!hasBoard(members)) return null;
-			const button = (m, detail) => {
+			if (!members.length) return el('div', { className: 'dshOrchBoardEmpty', role: 'status' }, t(stale ? 'orchCardOffline' : 'orchBoardLoading'));
+			const card = m => {
+				const [label, tone] = memberStates[m.status];
 				const when = formatClock(m.status === 'running' ? m.startedAt : m.finishedAt);
-				const meta = [m.model, m.duty, when].filter(Boolean).join(' · ');
-				const title = [m.childId ? fill(t('orchTeamOpen'), { name: m.name }) : t('orchNoChat'), meta, ...m.tags.map(tag => tag.text)].filter(Boolean).join('\n');
+				const details=state.executors?.find(item=>item.id===m.id);
+				const used=details?.usage;
+				const tokens=used && ['uncachedInput','cacheRead','cacheWrite','output'].reduce((sum,k)=>sum+(used[k]??0),0);
+				const meta=[m.model,details?.options?.reasoningEffort,tokens>0 && cardNumber.format(tokens)+' tok'].filter(Boolean).join(' · ');
+				const action = m.childId ? fill(t('orchTeamOpen'), { name: m.name }) : t('orchNoChat');
 				return react_jsx_runtime.jsxs('button', {
-					type: 'button', className: detail ? 'dshOrchBoardCard' : 'dshOrchChip', 'data-executor': m.id, 'data-status': m.status,
-					title, 'aria-haspopup': 'dialog', disabled: !m.childId,
-					onClick: () => { if (dialog.current?.open) dialog.current.close(); openChat(m.childId, m.name); },
-					children: [memberIdentity(m, t), detail && el('span', { className: 'dshOrchBoardMeta' }, m.model),
-						detail && m.duty && el('span', { className: 'dshOrchDuty' }, m.duty),
-						detail && el('span', { className: 'dshOrchBoardFoot' }, m.childId ? `${fill(t('orchTeamOpen'), { name: m.name })} ↗` : t('orchNoChat'), when && el('span', null, when))]
+					type: 'button', className: 'dshOrchBoardCard', 'data-executor': m.id, 'data-status': m.status,
+					title: action, disabled: !m.childId, onClick: () => openChat(m.childId, m.name),
+					children: [
+						el('span', { className: 'dshOrchIdentity' }, el('strong', null, m.name),
+							el('span', { className: 'dshOrchStatus', 'data-tone': tone }, t(label))),
+						m.tags.length > 0 && el('span', { className: 'dshOrchTags' }, m.tags.map(({ text, color }, i) =>
+							react_jsx_runtime.jsx('span', { className: 'dshOrchTag', 'data-tone': color, children: text }, i))),
+						m.duty && el('span', { className: 'dshOrchDuty' }, m.duty),
+						meta && el('span', { className: 'dshOrchBoardMeta' }, meta),
+						el('span', { className: 'dshOrchBoardFoot' },
+							!!m.unread && el('span', { className: 'dshOrchFlag' }, t('orchUnread')),
+							!!m.intervened && el('span', { className: 'dshOrchFlag' }, t('orchIntervened')),
+							when, el('span', { className: 'dshOrchBoardLink', 'aria-label': action }, m.childId ? t('orchChatOpen') + ' →' : action))
+					]
 				}, m.id);
 			};
-			const summary = fill(t('orchTeamCount'), { n: members.length });
-			return el('div', { className: 'dshOrchBoard', role: 'group', 'aria-label': t('orchBoard') },
-				el('button', { className: 'dshOrchBoardToggle', type: 'button', 'aria-haspopup': 'dialog', title: t('orchBoard'),
-					'aria-label': `${t('orchBoard')} · ${summary}`, onClick: () => dialog.current?.showModal() },
-					el('span', null, t('orchExecutor')), members.length, '⌄'),
-				stale && el('span', { role: 'status' }, t('orchCardOffline')),
-				el('div', { className: 'dshOrchStrip' }, members.map(m => button(m, false))),
-				// Native top layer escapes the clipped title row without modifying host DOM.
-				el('dialog', { className: 'dshOrchBoardDialog', ref: dialog, 'aria-label': t('orchBoard'),
-					onClick: e => { if (e.target === e.currentTarget) dialog.current.close(); } },
-					el('div', { className: 'dshOrchBoardHead' }, el('strong', null, t('orchBoard')), summary,
-						stale && t('orchCardOffline'), el('button', { type: 'button', 'aria-label': t('close'), onClick: () => dialog.current.close() }, '×')),
-					el('div', { className: 'dshOrchBoardGrid' }, members.map(m => button(m, true)))));
+			return el('section', { className: 'dshOrchBoard', 'aria-label': t('orchBoard') },
+				el('div', { className: 'dshOrchBoardHead' }, fill(t('orchTeamCount'), { n: members.length }),
+					stale && el('span', { role: 'status' }, t('orchCardOffline')),
+					state.enabled && el('button',{type:'button',className:'dshOrchButton dshOrchManageToggle','aria-pressed':manage,onClick:()=>setManage(v=>!v)},t(manage?'orchOverview':'orchManage'))),
+				manage && state.enabled ? el('div',{className:'dshOrchSettingsPage'},react_jsx_runtime.jsx(BoardSettings,{store,state,t,sessionId,modelDirectories})) : el('div', { className: 'dshOrchBoardGrid' }, members.map(card)));
 		}
-		function TeamRoster({ t, state, store, groups, openChat }) {
+		function TeamRoster({ t, state, store, groups, wide }) {
 			const [editing, edit] = react.useState(null), [error, fail] = react.useState(null);
 			const [pending, pendingSet] = react.useState(false), active = react.useRef(false);
-			const members = state.executors, team = showTeam(members), disabled = pending || state.saving || state.error;
+			const members = state.executors, team = wide || showTeam(members), disabled = pending || state.saving || state.error;
 			const models = state.models.filter(m => !m.external && m.roles.includes('executor'));
 			react.useEffect(() => store.board?.subscribe(() => {}), [store]);
 			function choose(action, member) {
@@ -1621,15 +1628,11 @@ window.__ModuleLoader__.load({
 				'aria-label': `${t(label)} · ${member.name}`, onClick: () => kind === 'stop' ? save(teamPayload(kind, member)) : choose(kind, member) }, t(label));
 			const rows = team && members.map(
 				m => {
-					const open = fill(t('orchTeamOpen'), { name: m.name });
 					const model = models.find(item => item.id === m.selection)?.name ?? m.model;
 					const used = m.usage && (m.usage.uncachedInput ?? 0) + (m.usage.cacheRead ?? 0) + (m.usage.cacheWrite ?? 0) + (m.usage.output ?? 0);
 					return react_jsx_runtime.jsxs('div', { className: 'dshOrchMember', children: [
-						el('button', { type: 'button', className: 'dshOrchSeatRow', title: m.childId ? open : t('orchNoChat'),
-							'aria-haspopup': 'dialog', disabled: !m.childId, onClick: () => openChat(m.childId, m.name) },
-							memberIdentity(m, t), m.childId && el('span', { 'aria-hidden': true }, '↗')),
 						el('details', null,
-							el('summary', { title: t('orchManage') }, t('orchManage'), ' · ', [m.id === 'main' && t('orchTeamMain'), model, m.options?.reasoningEffort, used > 0 && `${cardNumber.format(used)} tok`].filter(Boolean).join(' · ')),
+							el('summary', { title: t('orchManage') }, el('strong', null, m.name), ' · ', [m.id === 'main' && t('orchTeamMain'), model, m.options?.reasoningEffort, used > 0 && `${cardNumber.format(used)} tok`].filter(Boolean).join(' · ')),
 							m.duty && el('div', { className: 'dshOrchSeatNote' }, m.duty),
 							el('div', { className: 'dshOrchMemberActions' }, action(m, 'select', 'orchTeamModel'), action(m, 'rename', 'orchTeamRename'),
 								m.busy && m.childId && action(m, 'stop', 'orchChatStop'), !m.busy && m.id !== 'main' && action(m, 'remove', 'orchTeamRemove')),
@@ -1637,8 +1640,8 @@ window.__ModuleLoader__.load({
 					] }, m.id);
 				});
 			return el('div', { className: 'dshOrchSeatGroup dshOrchTeam' },
-				members.length > 4 ? el('details', { className: 'dshOrchRoster' },
-					el('summary', null, t('orchManage'), ' · ', fill(t('orchTeamCount'), { n: members.length })), rows) : rows,
+				wide ? rows : team && el('details', { className: 'dshOrchRoster' },
+					el('summary', null, t('orchManage'), ' · ', fill(t('orchTeamCount'), { n: members.length })), rows),
 				members.length < 12 && editing?.action !== 'add' && el('button', { type: 'button', disabled,
 					className: 'dshOrchSeatRow', onClick: () => choose('add') }, `＋ ${t('orchTeamAdd')}`),
 				editor(), error && el('div', { className: 'dshOrchSeatError', role: 'alert' }, error));
@@ -1869,7 +1872,7 @@ window.__ModuleLoader__.load({
 							}, row.id);
 						}),
 						ready && !team && state.childId && openChat && el('button', {
-							type: 'button', role: 'menuitem', className: 'dshOrchSeatRow', 'aria-haspopup': 'dialog',
+							type: 'button', role: 'menuitem', className: 'dshOrchSeatRow',
 							onClick: () => goToChat(state.childId)
 						}, tr('orchChatOpen'), el('span', { 'aria-hidden': true }, '↗')),
 						ready && !team && state.executors?.length > 0 && react_jsx_runtime.jsx(TeamRoster, { t: tr, state, store, groups: directoryState?.groups, openChat: goToChat }, sessionId),
@@ -2357,7 +2360,7 @@ window.__ModuleLoader__.load({
 						el('strong', { className: 'dshOrchStepName' }, identity ? `${identity} · ${modelLabel}` : modelLabel),
 						!running && stats[0], from && (running || finish) && duration((finish?.at ?? now) - from), open ? '▾' : '▸'),
 					log.childId && openChat && el('button', { type: 'button', className: 'dshOrchRead dshOrchChatOpen',
-						'aria-label': t('orchChatOpen'), title: t('orchChatOpen'), 'aria-haspopup': 'dialog',
+						'aria-label': t('orchChatOpen'), title: t('orchChatOpen'),
 						onClick: () => openChat(log.childId, identity) }, '↗')),
 				warning && el('div', { className: 'dshOrchWarning' }, warning.slice(0, 360)),
 				(open || running) && el('div', { className: 'dshOrchScroll', ref: body, onScroll: e => {
@@ -2479,220 +2482,113 @@ window.__ModuleLoader__.load({
 		// A modal owned by this plugin keeps the planner mounted even when the
 		// originating card scrolls out of view. Never resume a child as a root or
 		// send via the generic subagent composer: only Orch owns its tool policy.
-		function createChatLayer(rpc, generation) {
-			const listeners = new Set();
-			let target = null;
-			function publish(value) {
-				target = value;
-				for (const notify of listeners) notify();
-			}
-			return {
-				subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
-				getSnapshot: () => target,
-				close: () => publish(null),
-				open(sessionId, childId, identity) {
-					if (!text(sessionId) || !text(childId) || sessionId === childId) return;
-					const request = (params, signal) => rpc('orch/chat', { ...params, sessionId, childId }, signal);
-					publish({ key: JSON.stringify([sessionId, childId]), identity, timeline: createChatTimeline(request, generation) });
-				}
-			};
-		}
-		function createChatTimeline(request, generation, page = globalThis.document) {
-			const listeners = new Set();
-			let state = { messages: [], ready: false, busy: false, pending: false };
-			let reading, poll, off;
-			const publish = delta => {
-				state = { ...state, ...delta };
-				for (const notify of listeners) notify();
-			};
-			const connected = () => !generation || !!generation.getSnapshot();
-			const clear = () => { clearTimeout(poll); reading?.abort(); reading = undefined; };
-			async function load(earlier = false) {
-				if (!listeners.size || state.pending || (earlier && (!count(state.before) || state.paging))) return;
-				clear();
-				if (page?.visibilityState === 'hidden') return;
-				if (!connected()) return publish({ paging: false, offline: true });
-				const { signal } = reading = new AbortController();
-				const pageRequest = earlier ? { before: state.before } : {};
-				publish({ paging: earlier, offline: false });
-				try {
-					const result = await request({ action: 'history', ...pageRequest }, signal);
-					if (signal.aborted) return;
-					if (!result?.ok || !Array.isArray(result.value?.messages)) throw Error(result?.error?.message ?? '');
-					const data = result.value;
-					// A live page can overlap a previous page or replace streaming text.
-					// A long disconnect can move the newest page past the entire loaded
-					// range. Rebase on its cursor rather than hiding the intervening gap.
-					const rebase = !earlier && (!state.messages.length || data.before > state.messages.at(-1).seq);
-					const bySeq = new Map(rebase ? [] : state.messages.map(m => [m.seq, m]));
-					for (const m of data.messages) if (count(m.seq)) bySeq.set(m.seq, m);
-					const next = { messages: [...bySeq.values()].sort((a, b) => a.seq - b.seq),
-						before: earlier || rebase ? data.before : state.before,
-						paging: false, ready: true, archived: !!data.archived, readError: null };
-					if (!earlier) Object.assign(next, { busy: !!data.busy, live: data.live, model: data.model, error: data.error });
-					publish(next);
-				} catch (err) {
-					if (!signal.aborted) publish({ paging: false, readError: err.message || true });
-				} finally {
-					if (!signal.aborted && state.busy && listeners.size) poll = setTimeout(refresh, state.readError ? 3000 : 900);
-				}
-			}
-			const refresh = () => load();
-			async function act(action, draft) {
-				if (!listeners.size || !state.ready || state.archived || state.pending || !connected()) return false;
-				if (action === 'send' ? state.busy || !text(draft) || draft.length > 64000 : action !== 'stop' || !state.busy) return false;
-				clear();
-				publish({ pending: true, paging: false, actionError: null });
-				try {
-					// Only retry history reads, never replay a send on reconnect.
-					const result = await request(action === 'send' ? { action, text: draft } : { action });
-					if (!result?.ok) throw Error(result?.error?.message ?? '');
-					publish({ busy: result.value?.busy !== false, error: null });
-					return true;
-				} catch (err) {
-					publish({ actionError: err.message || true });
-					return false;
-				} finally {
-					publish({ pending: false });
-					void refresh();
-				}
-			}
-			return {
-				getSnapshot: () => state, refresh, earlier: () => load(true), act,
-				subscribe(fn) {
-					listeners.add(fn);
-					if (listeners.size === 1) {
-						off = generation?.subscribe(refresh);
-						page?.addEventListener('visibilitychange', refresh);
-						void refresh();
-					}
-					return () => {
-						listeners.delete(fn);
-						if (listeners.size) return;
-						clear(); off?.(); page?.removeEventListener('visibilitychange', refresh);
-					};
-				}
-			};
-		}
-		function ExecutorChatOverlay({ chat, t }) {
-			const target = react.useSyncExternalStore(chat.subscribe, chat.getSnapshot, chat.getSnapshot);
-			return target && react_jsx_runtime.jsx(ExecutorChat, { timeline: target.timeline, identity: target.identity, close: chat.close, t }, target.key);
-		}
 		function chatEnter(e) {
 			return e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing && e.keyCode !== 229;
 		}
-		function ExecutorChat({ timeline, identity, close, t }) {
-			const view = react.useSyncExternalStore(timeline.subscribe, timeline.getSnapshot, timeline.getSnapshot);
-			const [draft, setDraft] = react.useState('');
-			const dialog = react.useRef(null), scroll = react.useRef(null), input = react.useRef(null);
-			const follow = react.useRef(true), anchor = react.useRef(null);
-			react.useLayoutEffect(() => {
-				const node = dialog.current;
-				node.showModal();
-				return () => node.close();
-			}, []);
-			react.useLayoutEffect(() => {
-				const node = scroll.current;
-				if (anchor.current != null && !view.paging) {
-					node.scrollTop = node.scrollHeight - anchor.current;
-					anchor.current = null;
-				} else if (follow.current) node.scrollTop = node.scrollHeight;
-			}, [view.messages, view.live, view.paging]);
-			const locked = !view.ready || view.pending || view.offline;
-			const send = async () => {
-				if (locked || view.busy || !text(draft)) return;
-				if (await timeline.act('send', draft)) {
-					follow.current = true;
-					setDraft('');
-					input.current?.focus();
+		function nativeLinks(rpc, workspace) {
+			const known = new Set();
+			let generation = 0;
+			const key = a => NS + ':link:' + JSON.stringify([a.parentSessionId, a.childSessionId]);
+			return {
+				async open(sessionId, childId) {
+					if (!sessionId || !childId || sessionId === childId) return;
+					const next = ++generation;
+					try {
+						const r = await rpc('orch/chat', {sessionId, childId, action:'open'});
+						if (next !== generation) return;
+						const a = r?.value;
+						if (!r?.ok || a?.parentSessionId !== sessionId || a.childSessionId !== childId || a.mode !== 'one-shot') throw Error(r?.error?.message || 'Executor unavailable');
+						known.add(key(a));
+						try { sessionStorage.setItem(key(a), '1'); } catch {}
+						workspace.openSession(a);
+					} catch (e) { if (next === generation) window.alert(e.message); }
+				},
+				select(owner) {
+					const a = owner.session?.subagent?.address;
+					if (owner.pendingInteraction || a?.mode !== 'one-shot') return null;
+					let ours = known.has(key(a));
+					try { ours ||= sessionStorage.getItem(key(a)) === '1'; } catch {}
+					return ours ? {address:a, rpc, back:()=>workspace.openSession(a.parentSessionId)} : null;
 				}
 			};
-			const failure = view.actionError || view.readError || view.error;
-			const roles = { user: 'orchChatUser', planner: 'orchPlanner', assistant: 'orchExecutor', tool: 'orchChatTool' };
-			const button = (label, onClick, disabled = false) => el('button', { type: 'button', className: 'dshOrchButton', disabled, onClick }, label);
-			return el('dialog', { ref: dialog, className: 'dshOrchChat', 'aria-label': t('orchChatTitle'),
-				onCancel: e => { e.preventDefault(); close(); }, onKeyDown: e => e.stopPropagation() },
-				el('header', null, button('← ' + t('orchChatBack'), close),
-					el('strong', null, identity || t('orchChatTitle')), el('span', { className: 'dshOrchMuted' }, view.model),
-					button(t('orchChatRefresh'), timeline.refresh, !!view.pending)),
-				el('div', { className: 'dshOrchChatLog', ref: scroll, tabIndex: 0, onScroll: e => {
-					const node = e.currentTarget;
-					follow.current = node.scrollHeight - node.clientHeight - node.scrollTop < 36;
-				} },
-					count(view.before) && button(view.paging ? '…' : t('orchChatEarlier'), () => {
-						const node = scroll.current;
-						follow.current = false;
-						anchor.current = node.scrollHeight - node.scrollTop;
-						void timeline.earlier();
-					}, locked || view.paging),
-					!failure && !view.messages.length && !view.live && el('p', { className: 'dshOrchMuted' }, t(view.ready ? 'orchChatEmpty' : 'orchChatLoading')),
-					view.messages.map(m => react_jsx_runtime.jsxs('article', { 'data-role': m.role, children: [
-						el('strong', { className: m.isError ? 'dshOrchError' : 'dshOrchMuted' }, m.tool || t(roles[m.role] ?? 'orchExecutor')),
-						el(m.role === 'tool' ? 'pre' : 'div', null, m.text)
-					] }, m.seq)),
-					view.live && el('article', null, el('strong', { className: 'dshOrchMuted' }, t('orchExecutor')), el('div', null, view.live))),
-				el('footer', null,
-					view.offline && el('div', { role: 'status' }, t('orchCardOffline')),
-					failure && el('div', { className: 'dshOrchError', role: 'alert' }, typeof failure === 'string' ? failure : t(view.actionError ? 'orchChatUnconfirmed' : 'orchChatFailed')),
-					view.archived && el('div', { role: 'status' }, t('orchChatArchived')),
-					!view.archived && draft.length > 64000 && el('div', { role: 'alert', className: 'dshOrchError' }, t('orchChatLong')),
-					!view.archived && el('textarea', { className: 'dshOrchInput', ref: input, rows: 3, value: draft, readOnly: view.pending,
-						placeholder: t('orchChatInput'), 'aria-label': t('orchChatInput'), onChange: e => setDraft(e.target.value),
-						onKeyDown: e => { if (chatEnter(e)) { e.preventDefault(); void send(); } } }),
-					!view.archived && el('div', { className: 'dshOrchDialogHeader' },
-						el('small', { className: 'dshOrchMuted', role: 'status' }, t(view.busy ? 'orchChatBusy' : 'orchChatHelp')),
-						view.busy ? button(t('orchChatStop'), () => timeline.act('stop'), locked) : button(t('orchChatSend'), send, locked || !text(draft) || draft.length > 64000))));
+		}
+		function ExecutorInput({matched,t}) {
+			return react_jsx_runtime.jsx(DirectInput,{...matched,t},matched.address.childSessionId);
+		}
+		function DirectInput({address, rpc, back, t}) {
+			const [draft,write]=react.useState(''), [state,show]=react.useState(null), [error,fail]=react.useState('');
+			const locked=react.useRef(false), [pending,setPending]=react.useState(false), version=react.useRef(0);
+			const {parentSessionId:sessionId,childSessionId:childId}=address;
+			const call=async(action,body,signal)=>{
+				const r=await rpc('orch/chat',{sessionId,childId,action,...body},signal);
+				if (!r?.ok) throw Error(r?.error?.message || t('orchCardOffline'));
+				return r.value;
+			};
+			react.useEffect(()=>{
+				const controller=new AbortController(); let timer;
+				async function check(){
+					let delay=3500;
+					if (!locked.current && !document.hidden) {
+						const seq=version.current;
+						try { const result=await call('status',{},controller.signal);
+							if (!controller.signal.aborted && seq===version.current) show(result);
+							if (result.busy) delay=750;
+						} catch(e) { if(!controller.signal.aborted && seq===version.current) show({archived:true,error:e.message}); }
+					}
+					if(!controller.signal.aborted) timer=setTimeout(check,delay);
+				}
+				void check(); return ()=>{controller.abort();clearTimeout(timer)};
+			},[sessionId,childId,state?.busy]);
+			async function act(){
+				if(locked.current || !state || state.archived || (!state.busy && !draft.trim())) return;
+				locked.current=true; version.current++; setPending(true); fail('');
+				try {const result=await call(state.busy?'stop':'send',state.busy?{}:{text:draft});show({...state,...result,error:null}); if(!state.busy) write('');}
+				catch(e){fail(e.message)}finally{locked.current=false;setPending(false)}
+			}
+			return el('div',{className:'dshOrchDirect'},
+				(error || state?.error) && el('div',{role:'alert'},error || state.error),
+				state && !state.archived && react_jsx_runtime.jsx('textarea',{rows:2,placeholder:t('orchChatInput'),'aria-label':t('orchChatInput'),value:draft,maxLength:64000,disabled:pending,onChange:e=>write(e.target.value),onKeyDown:e=>{if(chatEnter(e) && !state.busy){e.preventDefault();void act()}}}),
+				el('div',{className:'dshOrchDirectActions'},el('button',{type:'button',onClick:back},'← '+t('orchChatBack')),el('span',null,state?.name),
+				state && !state.archived && el('button',{type:'button',className:'dshOrchButton',disabled:pending || (!state.busy && !draft.trim()),onClick:act},t(state.busy?'orchChatStop':'orchChatSend'))));
 		}
 		//#endregion
 		//#region src/client/style.js
 		const STYLE = `
-.dshOrchBoard,.dshOrchStrip,.dshOrchIdentity,.dshOrchBoardHead{display:flex;align-items:center;gap:5px;min-width:0}
-.dshOrchBoard{max-width:52vw;max-width:min(60cqw,calc(100cqw - 190px));font-size:12px;line-height:18px;color:var(--dsw-alias-label-primary);white-space:nowrap;-webkit-app-region:no-drag}
-.dshOrchStrip{overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin;padding:1px 0;scroll-snap-type:x proximity}
-.dshOrchBoard button{display:flex;align-items:center;gap:4px;cursor:pointer;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);border-radius:9px;color:inherit;font:inherit;padding:4px 7px;box-sizing:border-box}
-.dshOrchBoard button:disabled{cursor:default;opacity:1}
-.dshOrchBoard button:not(:disabled):hover,.dshOrchMember summary:hover{background:var(--dsw-alias-interactive-bg-hover)}
-.dshOrchBoard button:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
-.dshOrchBoard .dshOrchBoardToggle{flex:none;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent);color:var(--dsw-alias-brand-primary);font-weight:600}
-.dshOrchChip{flex:none;scroll-snap-align:start}
-.dshOrchIdentity{flex-wrap:wrap;line-height:18px;font-size:12px;text-align:start;overflow-wrap:anywhere}
-.dshOrchChip .dshOrchIdentity{flex-wrap:nowrap}
-.dshOrchChip strong,.dshOrchChip .dshOrchTag{max-width:10em;overflow:hidden;text-overflow:ellipsis}
-.dshOrchIdentity [data-tone=gray]{--tone:var(--dsw-alias-label-secondary)}
-.dshOrchIdentity [data-tone=blue]{--tone:#438afa}
-.dshOrchIdentity [data-tone=green]{--tone:#12ad83}
-.dshOrchIdentity [data-tone=red]{--tone:#ed575c}
-.dshOrchIdentity [data-tone=amber]{--tone:#e29718}
-.dshOrchIdentity [data-tone=purple]{--tone:#a376ed}
-.dshOrchTag,.dshOrchStatus,.dshOrchFlag{font-size:11px;font-weight:550;color:color-mix(in srgb,var(--tone) 46%,var(--dsw-alias-label-primary))}
-.dshOrchTag{border-radius:5px;padding:0 5px;background:color-mix(in srgb,var(--tone) 16%,transparent)}
-.dshOrchStatus{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
-.dshOrchStatus:before{content:'';width:6px;height:6px;border-radius:50%;background:var(--tone)}
-.dshOrchStatus[data-tone=blue]:before{box-shadow:0 0 0 3px color-mix(in srgb,var(--tone) 15%,transparent)}
-.dshOrchFlag{color:var(--dsw-alias-brand-primary)}
-dialog.dshOrchBoardDialog{box-sizing:border-box;width:min(730px,94vw);max-height:80dvh;padding:0;margin:auto;border:1px solid var(--dsw-alias-border-l1);border-radius:18px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);box-shadow:0 14px 55px #0003;font-size:13px;white-space:normal;overflow:auto;overscroll-behavior:contain}
-.dshOrchBoardDialog::backdrop{background:#10182755}
-.dshOrchBoardHead{position:sticky;top:0;gap:10px;background:var(--dsw-alias-bg-base);padding:12px 16px;color:var(--dsw-alias-label-secondary)}
-.dshOrchBoardHead strong{font-size:15px;color:var(--dsw-alias-label-primary)}
-.dshOrchBoardHead button{margin-inline-start:auto;font-size:20px;padding:6px 9px}
-.dshOrchBoardGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,275px),1fr));gap:10px;padding:0 16px 16px}
-.dshOrchBoardGrid .dshOrchBoardCard{flex-direction:column;align-items:stretch;gap:8px;padding:14px;text-align:start;overflow-wrap:anywhere;min-width:0;border-radius:12px}
-.dshOrchBoardCard .dshOrchIdentity{font-size:14px;gap:7px}
-.dshOrchBoardCard .dshOrchStatus{margin-inline-start:auto}
-.dshOrchBoardCard .dshOrchTag{font-size:12px;line-height:20px;padding:0 7px}
-.dshOrchBoardCard .dshOrchDuty{font-size:13px;line-height:1.6;margin-block:3px 8px}
-.dshOrchBoardCard .dshOrchBoardFoot{display:flex;justify-content:space-between;gap:8px;margin-top:auto;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l1);font-size:12px;color:var(--dsw-alias-label-secondary)}
-.dshOrchBoardCard:enabled .dshOrchBoardFoot{color:var(--dsw-alias-brand-primary)}
-.dshOrchBoardCard .dshOrchBoardFoot span{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
-.dshOrchBoardGrid:has(>:nth-child(3)):not(:has(>:nth-child(4))) {grid-template-columns:repeat(auto-fit,minmax(min(100%,216px),1fr))}
-.dshOrchBoard .dshOrchChip[data-status=running]{border-color:color-mix(in srgb,#438afa 40%,transparent)}
-.dshOrchChip .dshOrchTag{font-size:12px}
-.dshOrchChip .dshOrchStatus[data-tone=gray]{color:var(--dsw-alias-label-secondary)}
-.dshOrchBoardMeta,.dshOrchMember summary{font-size:12px;color:var(--dsw-alias-label-secondary)}
-.dshOrchMember summary{cursor:pointer;border-radius:6px;padding:4px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.dshOrchMember .dshOrchSeatRow{white-space:normal;justify-content:space-between}
-@container (max-width:560px){.dshOrchBoardToggle span{display:none}.dshOrchBoard{max-width:49cqw}.dshOrchChip strong,.dshOrchChip .dshOrchTag{max-width:6em}}
-@container (max-width:440px){.dshOrchBoard .dshOrchStrip{display:none}.dshOrchBoardToggle span{display:inline}.dshOrchBoard:has(.dshOrchChip[data-status=running]) .dshOrchBoardToggle:before{content:'';background:#438afa;border-radius:50%;height:7px;width:7px}}
+.dshOrchBoard,.dshOrchBoardEmpty{flex:1 1 auto;min-width:0;min-height:0;width:100%;height:100%;box-sizing:border-box;isolation:isolate;overflow:auto;padding:clamp(16px,4%,44px);font-size:14px;line-height:1.5;color:var(--dsw-alias-label-primary)}
+.dshOrchBoardEmpty{display:grid;place-items:center;text-align:center;color:var(--dsw-alias-label-secondary)}
+.dshOrchBoardHead,.dshOrchBoardGrid{max-width:1056px;margin-inline:auto}
+.dshOrchBoardHead,.dshOrchIdentity,.dshOrchTags,.dshOrchBoardFoot{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+.dshOrchBoardHead{justify-content:space-between;font-size:16px;font-weight:600;margin-bottom:18px}
+.dshOrchBoardGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px}
+.dshOrchBoardCard{display:flex;flex-direction:column;align-items:stretch;gap:10px;min-width:0;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;padding:18px;background:var(--dsw-alias-bg-base);color:inherit;font:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere}
+.dshOrchBoardCard:disabled{cursor:default;opacity:1}
+.dshOrchBoardCard:enabled{cursor:pointer}
+.dshOrchBoardCard:enabled:hover,.dshOrchMember summary:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.dshOrchBoardCard:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.dshOrchIdentity{justify-content:space-between;font-size:16px}
+.dshOrchBoard [data-tone=gray]{--tone:var(--dsw-alias-label-secondary)}
+.dshOrchBoard [data-tone=blue]{--tone:#438afa}
+.dshOrchBoard [data-tone=green]{--tone:#12ad83}
+.dshOrchBoard [data-tone=red]{--tone:#ed575c}
+.dshOrchBoard [data-tone=amber]{--tone:#e29718}
+.dshOrchBoard [data-tone=purple]{--tone:#a376ed}
+.dshOrchTags{gap:6px}
+.dshOrchTag,.dshOrchStatus{font-size:13px;font-weight:600;color:color-mix(in srgb,var(--tone) 46%,var(--dsw-alias-label-primary))}
+.dshOrchTag{border-radius:6px;padding:2px 8px;background:color-mix(in srgb,var(--tone) 19%,transparent);border-inline-start:3px solid var(--tone)}
+.dshOrchStatus{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.dshOrchStatus:before{content:'';width:7px;height:7px;border-radius:50%;background:var(--tone)}
+.dshOrchBoardMeta,.dshOrchBoardFoot,.dshOrchMember summary{font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dshOrchBoardFoot{margin-top:auto;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l1);font-variant-numeric:tabular-nums}
+.dshOrchBoardLink{margin-inline-start:auto}
+.dshOrchFlag,.dshOrchBoardCard:enabled .dshOrchBoardLink{color:var(--dsw-alias-brand-primary);font-weight:600}
+.dshOrchMember summary{cursor:pointer;border-radius:6px;padding:5px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dshOrchBoardHead .dshOrchManageToggle{font-weight:500;font-size:13px;padding:6px 14px}
+.dshOrchSettingsPage{max-width:1056px;margin:auto}
+.dshOrchSettingsPage .dshOrchMember summary{padding:14px 12px;white-space:normal;font-size:14px;display:list-item}
+.dshOrchSettingsPage .dshOrchMember summary strong{display:inline-block;min-width:7em}
+.dshOrchSettingsPage .dshOrchSeatConfirm{max-width:540px}
+.dshOrchSettingsPage .dshOrchSeatRow{margin-top:12px;justify-content:center;border:1px dashed var(--dsw-alias-border-l1)}
+.dshOrchMember summary strong{color:var(--dsw-alias-label-primary)}
 
 .dshOrchPill,.dshOrchButton,.dshOrchInput {
   color:var(--dsw-alias-label-primary);
@@ -2710,21 +2606,13 @@ dialog.dshOrchBoardDialog{box-sizing:border-box;width:min(730px,94vw);max-height
 .dshOrchActivity { max-width:min(44vw,28em); }
 .dshOrchCardTop{display:flex;align-items:center;gap:4px}
 .dshOrchCardTop .dshOrchChatOpen{flex:none;justify-content:center;width:30px;height:30px;font-size:18px}
-dialog.dshOrchChat{position:fixed;inset:0;box-sizing:border-box;width:100%;max-width:none;height:100dvh;max-height:none;margin:0;padding:0;border:0;overflow:hidden;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);font:inherit;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
-dialog.dshOrchChat[open]{display:grid;pointer-events:auto;grid-template-rows:auto minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr)}
-.dshOrchChat>:is(header,footer,.dshOrchChatLog){padding:14px max(16px,calc((100% - 54rem)/2));min-width:0}
-.dshOrchChat>header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);padding-top:max(12px,env(safe-area-inset-top))}
-.dshOrchChat>header span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dshOrchChat>footer{display:grid;gap:8px;border-top:1px solid var(--dsw-alias-border-l1);padding-bottom:max(12px,env(safe-area-inset-bottom))}
-.dshOrchChat>footer [role=alert]{max-height:14dvh;overflow:auto;white-space:pre-wrap}
-.dshOrchChat textarea{resize:vertical;min-height:2.5em;max-height:28dvh;font-size:16px;field-sizing:content}
-.dshOrchChat .dshOrchButton{flex:none}
-.dshOrchChatLog{overflow:auto;overscroll-behavior:contain;overflow-anchor:none;user-select:text}
-.dshOrchChatLog article{padding:12px 0;white-space:pre-wrap}
-.dshOrchChatLog strong{display:block;font-size:12px;margin-bottom:5px}
-.dshOrchChatLog article[data-role=user]{margin-inline-start:auto;max-width:90%;width:fit-content;padding:10px 14px;border-radius:14px;background:var(--dsw-alias-interactive-bg-hover)}
-.dshOrchChatLog article[data-role=planner]{padding-inline-start:12px;border-inline-start:2px solid var(--dsw-alias-border-l1)}
-.dshOrchChatLog pre{max-height:48dvh;overflow:auto;padding:10px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--dsw-alias-markdown-code-block);border-radius:8px;font-size:13px}
+.dshOrchDirect{margin:8px auto 16px;width:min(100% - 32px,800px);box-sizing:border-box;padding:12px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:18px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);font-size:14px}
+.dshOrchDirect textarea{font:inherit;line-height:1.6;resize:vertical;width:100%;background:none;border:none;color:inherit;outline:none}
+.dshOrchDirect:focus-within{border-color:var(--dsw-alias-brand-primary)}
+.dshOrchDirectActions{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--dsw-alias-label-secondary)}
+.dshOrchDirectActions>span{flex:1}
+.dshOrchDirectActions button{cursor:pointer;color:inherit}
+
 .dshOrchPill[data-active] { color:var(--dsw-alias-label-primary);font-weight:600; }
 .dshOrchPill:hover,.dshOrchButton:hover { background:var(--dsw-alias-interactive-bg-hover); }
 .dshOrchDialog {
@@ -2824,7 +2712,6 @@ dialog.dshOrchChat[open]{display:grid;pointer-events:auto;grid-template-rows:aut
 .dshOrchSeatGroup{display:grid;gap:2px;padding:2px 0}
 .dshOrchTeam,.dshOrchMember{min-width:0;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
 .dshOrchMember{display:grid;padding:5px 0;border-bottom:1px solid var(--dsw-alias-border-l1)}
-.dshOrchMember .dshOrchSeatRow strong{max-width:52%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dshOrchRoster>summary{cursor:pointer;padding:6px 8px;font-weight:600;color:var(--dsw-alias-label-primary)}
 .dshOrchRoster>summary:hover{border-radius:8px;background:var(--dsw-alias-interactive-bg-hover)}
 .dshOrchMemberActions{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
@@ -2927,7 +2814,7 @@ dialog.dshOrchChat[open]{display:grid;pointer-events:auto;grid-template-rows:aut
 			"connection",
 			"sessions",
 			"uiConversation",
-			"modelDirectories"
+			"modelDirectories", "uiWorkspace"
 		];
 		function apply(ctx) {
 			const connection = ctx.get("connection");
@@ -2936,10 +2823,10 @@ dialog.dshOrchChat[open]{display:grid;pointer-events:auto;grid-template-rows:aut
 			const modelDirectories = ctx.get("modelDirectories");
 			const rpc = (endpoint, payload, signal) => connection.rpc.call("/api", endpoint.startsWith(`${NS}/`) ? endpoint : `${NS}/${endpoint}`, payload, signal);
 			const composer = createOrchComposer(rpc, sessions, connection);
-			const chat = createChatLayer(rpc, connection.generation);
-			ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-				name: 'shell.overlay', id: `${NS}-executor-chat`, locale: NS, inject: () => ({ chat })
-			}, ExecutorChatOverlay));
+			const chat = nativeLinks(rpc, ctx.get('uiWorkspace'));
+			ctx.slots.inject('conversation.composer', () => ctx.slots.register({
+				name: 'conversation.composer', priority: -11, locale: NS, select: chat.select
+			}, ExecutorInput));
 			ctx.effect(() => ctx.locale.register(NS, dictionaries), `${NS}: translations`);
 			ctx.effect(() => {
 				const style = document.createElement("style");
@@ -2963,9 +2850,14 @@ dialog.dshOrchChat[open]{display:grid;pointer-events:auto;grid-template-rows:aut
 				locale: NS,
 				inject: sessionProps
 			}, OrchModelCapsule));
-			ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
-				name: 'conversation.session.header.actions', id: `${NS}-board`, order: 1, locale: NS, inject: sessionProps
-			}, BoardHeader));
+			ctx.slots.inject('conversation.view', () => ctx.slots.register({
+				name: 'conversation.view', id: `${NS}-board`, order: 1000, locale: NS,
+				label: () => ctx.locale.bind(NS)('orchBoard'), inject: id=>{
+					const addr=id && sessions.subagentAddress(id);
+					if (addr && chat.select({session:{subagent:{address:addr}}})) return {...sessionProps(addr.parentSessionId),childView:true};
+					return sessionProps(id);
+				}
+			}, BoardView));
 			ctx.effect(() => uiConversation.events.register(orchExchangeDefinition), `${NS}: conversation exchange`);
 			ctx.slots.inject("conversation.chat.node", () => ctx.slots.register({
 				name: "conversation.chat.node",

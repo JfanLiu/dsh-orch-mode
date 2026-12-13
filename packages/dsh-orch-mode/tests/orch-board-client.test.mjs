@@ -31,17 +31,18 @@ function mount(respond) {
   let loader
   vm.runInNewContext(source, { window: { __ModuleLoader__: { load: spec => { loader = spec } } }, document, AbortController,
     setTimeout(fn, ms) { timers.set(fn, ms); return fn }, clearTimeout(fn) { timers.delete(fn) } })
-  const ui = { useSyncExternalStore: (_, read) => read(), useRef: current => ({ current }) }
+  const ui = { useState: initial=>[initial,()=>{}], useSyncExternalStore: (_, read) => read(), useRef: current => ({ current }) }
   const jsx = (type, props) => typeof type === 'function' ? type(props) : { type, ...props }
   loader.factory(id => id === 'react' ? ui : { jsx, jsxs: jsx }).apply({
     get: id => ({ sessions, connection })[id], effect() {},
+    locale: { bind: ns => key => `${ns}:${key}` },
     slots: { inject: (_, run) => run(), register: (spec, Component) => slots.set(spec.name, { ...spec, Component }) },
   })
-  const header = slots.get('conversation.session.header.actions')
-  const props = header.inject('parent'), { board } = props.store
-  const render = () => header.Component({ ...props, t: k => k })
-  const { chat } = slots.get('shell.overlay').inject()
-  return { render, chat, preset, session, generation, visibility, board, calls, timers, store: props.store,
+  const view = slots.get('conversation.view'), chats = []
+  const props = view.inject('parent'), { board } = props.store
+  const render = (overrides = {}) => view.Component({ ...props, t: k => k, useProjection: preset.getSnapshot,
+    openChat: (...args) => chats.push(args), ...overrides })
+  return { render, view, slots, chats, preset, session, generation, visibility, board, calls, timers, store: props.store,
     async fire() { assert.equal(timers.size, 1); await timers.keys().next().value() } }
 }
 function find(node, className) {
@@ -49,33 +50,35 @@ function find(node, className) {
   return [...(node.className === className ? [node] : []), ...[node.children].flat(2).flatMap(child => find(child, className))]
 }
 
-test('header hides unused primary, displays attached tags and separate system status, opens the selected chat', async () => {
+test('native executor view owns the roster, shows tags on their member, opens the selected child', async () => {
   let rows = [main]
   const c = mount(() => ok(rows))
+  assert.equal(c.view.id, 'dsh-orch-mode-board')
+  assert.equal(c.view.label(), 'dsh-orch-mode:orchBoard')
+  assert.equal(c.slots.has('conversation.session.header.actions'), false)
+  assert.equal(c.slots.has('conversation.session.panel.section'), false)
+  assert.equal(c.render({ available: false }).children[0], 'orchBoardHint')
+  assert.equal(c.render().children[0], 'orchBoardLoading')
   const off = c.board.subscribe(() => {})
   await tick()
-  assert.equal(c.render(), null)
-  rows = [{ ...main, tags: worker.tags }]
-  await c.fire()
-  assert.equal(find(c.render(), 'dshOrchChip').length, 1)
+  assert.equal(find(c.render(), 'dshOrchBoardCard').length, 1)
   rows = [main, worker]
   await c.fire()
-  const view = c.render(), [idle, chip] = find(view, 'dshOrchChip')
+  const view = c.render(), [idle, card] = find(view, 'dshOrchBoardCard')
+  assert.equal(find(view, 'dshOrchBoardDialog').length, 0)
   assert.equal(idle.disabled, true)
-  assert.equal(chip['data-executor'], 'worker')
-  assert.deepEqual(find(chip, 'dshOrchTag').map(tag => [tag.children, tag['data-tone']]), [['前端', 'purple'], ['待复核', 'amber']])
-  assert.equal(find(chip, 'dshOrchStatus')[0].children[0], 'orchStatusCompleted')
-  assert.equal(find(chip, 'dshOrchFlag').length, 2)
-  const dialog = find(view, 'dshOrchBoardDialog')[0]
-  dialog.ref.current = { showModal() { this.open = true }, close() { this.open = false } }
-  find(view, 'dshOrchBoardToggle')[0].onClick()
-  assert.equal(dialog.ref.current.open, true)
-  find(dialog, 'dshOrchBoardCard')[1].onClick()
-  assert.equal(dialog.ref.current.open, false)
-  const stop = c.chat.getSnapshot().timeline.subscribe(() => {})
-  await tick()
-  assert.deepEqual(c.calls.at(-1).payload, { sessionId: 'parent', childId: 'chat-B', action: 'history' })
-  stop(); c.chat.close(); off()
+  assert.equal(find(idle, 'dshOrchTag').length, 0)
+  assert.equal(card['data-executor'], 'worker')
+  assert.equal(card.disabled, false)
+  assert.equal(find(card, 'dshOrchIdentity')[0].children[0].children[0], worker.name)
+  assert.deepEqual(find(card, 'dshOrchTag').map(tag => [tag.children, tag['data-tone']]), [['前端', 'purple'], ['待复核', 'amber']])
+  assert.equal(find(card, 'dshOrchStatus')[0].children[0], 'orchStatusCompleted')
+  assert.equal(find(card, 'dshOrchFlag').length, 2)
+  card.onClick()
+  assert.deepEqual(c.chats, [['chat-B', '审查']])
+  c.preset.set('other')
+  assert.equal(c.render().children[0], 'orchBoardHint')
+  off()
 })
 
 test('shared polling is board-only, single-flight, abortable and scoped to visible Orchestrator sessions', async () => {
@@ -101,7 +104,7 @@ test('shared polling is board-only, single-flight, abortable and scoped to visib
   off(); assert.equal(c.calls[2].abort.aborted, false)
   off2(); assert.equal(c.calls[2].abort.aborted, true)
   pending[2](ok([worker])); await tick()
-  assert.equal(c.render(), null)
+  assert.equal(find(c.render(), 'dshOrchBoardCard').length, 0)
   assert.equal(c.timers.size, 0)
   for (const s of [c.visibility, c.preset, c.session, c.generation]) assert.equal(s.listeners.size, 0)
   for (const { endpoint, payload } of c.calls) {

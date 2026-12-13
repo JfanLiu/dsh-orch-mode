@@ -18,7 +18,7 @@ function client() {
     return { type, props, key }
   }
   vm.runInNewContext(src.replace('exports.apply = apply;', `exports.apply = apply;
-    exports.test = { activityChildId, createChatLayer, chatEnter, ExecutorChat, OrchWorkCard,
+    exports.test = { activityChildId, nativeLinks, chatEnter, DirectInput, OrchWorkCard,
       createOrchSession, TeamRoster, TeamEditor, showTeam, teamPayload, teamEfforts };`), {
     window: { __ModuleLoader__: { load(s) { spec = s } } },
     setTimeout(fn) { timers.add(fn); return fn }, clearTimeout(fn) { timers.delete(fn) },
@@ -61,10 +61,10 @@ test('default roster is hidden; only explicit add, never activation; team action
   assert.ok(!named('orchTeamRemove · 修改'))
   assert.ok(named('orchTeamRemove · 检查'))
   assert.ok(named('orchTeamModel · 默认'))
-  const links = buttons.filter(b => b.props['aria-haspopup'] === 'dialog')
-  assert.equal(links[3].props.disabled, true)
-  links[1].props.onClick()
-  assert.deepEqual(chats, [['child-2', '检查']])
+  assert.ok(!buttons.some(b=>b.props['aria-haspopup']==='dialog'))
+
+
+
   named('orchTeamRemove · 检查').props.onClick()
   assert.equal(actions.length, 0)
   const confirmation = TeamEditor({ action: 'remove', member: second, t: k => k, models: [], onSave: p => actions.push({ ...p }) })
@@ -120,31 +120,34 @@ function elements(element, type) {
   return [...(element.type === type ? [element] : []), ...[element.props.children].flat(2).flatMap(item => elements(item, type))]
 }
 
-test('cards use only the run binding; opening uses the actual chat endpoint and closing detaches the view', async () => {
+test('native links verify ownership and return via workspace, never a new window', async () => {
   const { apply, activityChildId } = client()
   assert.equal(activityChildId({ events: [{ kind: 'finish' }] }), undefined)
   assert.equal(activityChildId({ events: [{ kind: 'route', childId: 'run' }, { kind: 'meter' }] }), 'run')
   assert.equal(activityChildId({ events: [{ kind: 'finish', childId: 'old' }] }), 'old')
   assert.equal(activityChildId({ childId: 'bound', events: [] }), 'bound')
   const slots = new Map(), calls = []
-  const connection = { rpc: { call: async (...args) => { calls.push(args); return history([]) } } }
+  const address={parentSessionId:'parent',childSessionId:'child-A',mode:'one-shot'}, opened=[]
+  const connection = { rpc: { call: async (...args) => { calls.push(args); return ok(address) } } }
   const sessions = { binding() {}, subagentAddress() {} }
   apply({
-    get: k => ({ connection, sessions })[k], effect() {},
+    get: k => ({ connection, sessions, uiWorkspace:{openSession:a=>opened.push(a)} })[k], effect() {},
     slots: { inject: (_, run) => run(), register: spec => slots.set(spec.name, spec) },
   })
-  const { chat } = slots.get('shell.overlay').inject()
+  assert.equal(slots.has('shell.overlay'),false)
+  const select=slots.get('conversation.composer').select
+  const owner={session:{subagent:{address}}}
   const card = slots.get('conversation.chat.node').inject('parent')
   card.openChat(undefined)
   card.openChat('parent')
-  assert.equal(chat.getSnapshot(), null)
-  card.openChat('child-A')
-  const off = chat.getSnapshot().timeline.subscribe(() => {})
-  await tick()
+  assert.equal(select(owner),null)
+  await card.openChat('child-A')
+  assert.deepEqual(opened,[address])
+  assert.equal(select({...owner,pendingInteraction:{}}),null)
   assert.deepEqual(calls[0].slice(0, 2), ['/api', 'dsh-orch-mode/orch/chat'])
-  assert.deepEqual({ ...calls[0][2] }, { sessionId: 'parent', childId: 'child-A', action: 'history' })
-  off(); chat.close()
-  assert.equal(chat.getSnapshot(), null)
+  assert.deepEqual({ ...calls[0][2] }, { sessionId: 'parent', childId: 'child-A', action: 'open' })
+  select(owner).back()
+  assert.equal(opened[1],'parent')
   assert.equal(calls.length, 1, 'returning is not a stop request')
 })
 
@@ -162,117 +165,7 @@ test('a collapsed card opens the recorded child, never the selected child on old
   childId = 'older-child'
   const [expand, open] = elements(card(), 'button')
   assert.equal(expand.props['aria-expanded'], false)
-  assert.equal(open.props['aria-haspopup'], 'dialog')
+  assert.equal(open.props['aria-haspopup'], undefined)
   open.props.onClick()
   assert.equal(selected, childId)
-})
-
-test('new and old history pages deduplicate by seq, keep their oldest cursor and recover a disconnected gap', async () => {
-  const { createChatLayer } = client()
-  const pages = [history([answer(8), answer(9)], { before: 8 }),
-    history([answer(3), answer(8)], { before: 3 }),
-    history([answer(9, 'corrected'), answer(10)], { before: 9 }),
-    history([answer(100)], { before: 100 })]
-  const req = []
-  const layer = createChatLayer(async (_, payload) => { req.push(payload); return pages.shift() })
-  layer.open('p', 'child')
-  const { timeline } = layer.getSnapshot()
-  const off = timeline.subscribe(() => {})
-  await tick()
-  await timeline.earlier()
-  assert.equal(req[1].before, 8)
-  await timeline.refresh()
-  assert.deepEqual(Array.from(timeline.getSnapshot().messages, m => m.text), ['m3', 'm8', 'corrected', 'm10'])
-  assert.equal(timeline.getSnapshot().before, 3)
-  await timeline.refresh()
-  assert.equal(timeline.getSnapshot().before, 100)
-  off()
-})
-
-test('single-flight send/stop, preserving multiline input and polling only while busy; cancelled stale reads cannot overwrite a send', async () => {
-  const { createChatLayer, timers, chatEnter } = client()
-  assert.equal(chatEnter({ key: 'Enter' }), true)
-  for (const e of [{ shiftKey: true }, { nativeEvent: { isComposing: true } }, { keyCode: 229 }]) {
-    assert.equal(chatEnter({ key: 'Enter', ...e }), false)
-  }
-  const sent = [], delayed = Promise.withResolvers()
-  let busy = false
-  const layer = createChatLayer(async (_, payload, signal) => {
-    sent.push({ ...payload, signal })
-    if (sent.length === 2) return delayed.promise
-    if (payload.action === 'history') return history([answer(1)], { busy, live: busy ? 'progress' : undefined })
-    busy = payload.action === 'send'
-    return ok({ busy })
-  })
-  layer.open('planner', 'target')
-  const { timeline } = layer.getSnapshot()
-  const off = timeline.subscribe(() => {})
-  await tick()
-  const stale = timeline.refresh()
-  const draft = '中文\n   indented\n' + 'a'.repeat(32000)
-  assert.equal(await timeline.act('send', ' '), false)
-  assert.equal(await timeline.act('send', 'a'.repeat(64001)), false)
-  const first = timeline.act('send', draft)
-  assert.equal(await timeline.act('send', draft), false)
-  assert.equal(await first, true)
-  assert.ok(sent[1].signal.aborted)
-  delayed.resolve(history([], { busy: false }))
-  await stale
-  assert.equal(timeline.getSnapshot().live, 'progress')
-  assert.equal(timers.size, 1)
-  assert.equal(await timeline.act('send', 'while running'), false)
-  assert.equal(await timeline.act('stop'), true)
-  await tick()
-  assert.equal(timers.size, 0)
-  assert.equal(timeline.getSnapshot().busy, false)
-  assert.equal(sent[2].text, draft)
-  assert.ok(sent.every(item => item.sessionId === 'planner' && item.childId === 'target'))
-  assert.deepEqual(sent.map(item => item.action), ['history', 'history', 'send', 'history', 'stop', 'history'])
-  off()
-})
-
-test('archived transcript renders public text, has a return route but offers no composer or mutations', async () => {
-  const { createChatLayer, ExecutorChat } = client()
-  const layer = createChatLayer(async () => history([answer(1, '<div>\nhello')], { archived: true }))
-  layer.open('p', 'old')
-  const { timeline } = layer.getSnapshot()
-  const off = timeline.subscribe(() => {})
-  await tick()
-  const dialog = ExecutorChat({ timeline, t: k => k, close: layer.close })
-  assert.equal(dialog.type, 'dialog')
-  assert.equal(elements(dialog, 'textarea').length, 0)
-  assert.equal(elements(dialog, 'article')[0].props.children[1].props.children[0], '<div>\nhello')
-  assert.equal(await timeline.act('send', 'no'), false)
-  assert.equal(await timeline.act('stop'), false)
-  elements(dialog, 'button')[0].props.onClick()
-  assert.equal(layer.getSnapshot(), null)
-  off()
-})
-
-test('an ambiguous write is never retried; reconnect retries history only and unmount releases all listeners', async () => {
-  const { createChatLayer, timers } = client()
-  let notify, online = true
-  const generation = { getSnapshot: () => online, subscribe(fn) { notify = fn; return () => { notify = null } } }
-  const calls = []
-  const layer = createChatLayer(async (_, { action }) => {
-    calls.push(action)
-    if (action === 'send') throw Error('transport')
-    return history([], { busy: calls.length > 1 })
-  }, generation)
-  layer.open('p', 'child')
-  const { timeline } = layer.getSnapshot()
-  const off = timeline.subscribe(() => {})
-  await tick()
-  assert.equal(await timeline.act('send', 'hello'), false)
-  await tick()
-  assert.equal(timeline.getSnapshot().actionError, 'transport')
-  online = false; await notify()
-  assert.equal(timers.size, 0)
-  assert.equal(await timeline.act('stop'), false)
-  online = true; await notify()
-  assert.deepEqual(calls, ['history', 'send', 'history', 'history'])
-  assert.equal(timers.size, 1)
-  off()
-  assert.equal(notify, null)
-  assert.equal(timers.size, 0)
 })

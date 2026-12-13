@@ -114,7 +114,11 @@ export async function runNativeExecutor(request) {
     const options = {agentOptions:selection,signal,setup}
     handle = prior ? await agents.resume({...options,resumeSessionId:id}) : await agents.create({...options,sessionId:id,
       meta:{parentSession:parent.id,origin:'subagent',delegationDepth:1,cwd:parent.session.header.cwd ?? process.cwd()}})
-    if (!prior) store.setChild(id)
+    if (!prior) {
+      const { identify } = await import('./orch-address.js')
+      await identify(handle.agent.session,parent.id,id,request.member?.name)
+      store.setChild(id)
+    }
     request.onChild?.(id)
     signal.addEventListener('abort',stop,{once:true})
     signal.throwIfAborted()

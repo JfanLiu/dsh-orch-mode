@@ -50,7 +50,10 @@ test('cancellation stops the native child and releases the handle and role marke
   const host = {executorSessions:new Set()}
   const states = []
   const agent = {model:{select() {}}, followup() { control.abort() }, whenIdle:async()=>{}, cancel(cause) {states.push(cause.kind)}}
-  const agents = {create:async()=>({agent, dispose:async()=>states.push('disposed')})}
+  const agents = {create:async({sessionId,meta})=>{
+    agent.session={header:{...meta,id:sessionId},seq:0,append(type,data){assert.equal(type,'subagent/descriptor');assert.equal(data.provider,'dsh-orch-mode')}}
+    return {agent,dispose:async()=>states.push('disposed')}
+  }}
   await assert.rejects(runNativeExecutor({...request, ctx:{dshOrchMode:host,agents},store:{getChild:()=>null,setChild:()=>{}},context:()=>({text:''})}), {name:'AbortError'})
   assert.deepEqual(states,['user','disposed'])
   assert.equal(host.executorSessions.size,0)
