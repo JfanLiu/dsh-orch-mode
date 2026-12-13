@@ -2,7 +2,8 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
 import { createAcpBridge } from './acp/bridge.mjs'
-import { registerNormalAdapter } from './normal-adapter.mjs'
+import { PROVIDER_ID, registerNormalAdapter } from './normal-adapter.mjs'
+import { forkRegistry } from './fork-history.mjs'
 import { sessionStore } from './session-store.mjs'
 import { createTurnRunner } from './turn-runner.mjs'
 import { findCommand, registerSettings } from './settings.mjs'
@@ -81,6 +82,9 @@ function applyInner(ctx, config = {}) {
   const cwdForSession = id => ctx.get?.('sessions')?.get?.(id)?.header?.cwd
   const attachments = ctx.get?.('attachments')
   const normalModeTools = config.normalModeTools !== false
+  if (normalModeTools) ctx.inject?.(['tools'], scoped => {
+    scoped.tools.include(forkRegistry(PROVIDER_ID))
+  })
   const stateDir = ctx.get?.('homePaths')?.stateDir || (process.env.DSH_HOME && join(process.env.DSH_HOME, 'state'))
   const stateRoot = stateDir && isAbsolute(stateDir) ? join(stateDir, name) : undefined
   const namespace = [agyPath, homeDir, config.appDataDir || 'agy-acp-probe', config.geminiDir || '.gemini']

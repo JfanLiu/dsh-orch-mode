@@ -1,4 +1,5 @@
 import { digest, sessionStore } from './session-store.mjs'
+import { forkBrief } from './fork-history.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { extractPromptBlocks } from './acp/attachments.mjs'
 import { buildLanguageDirective, detectConversationLanguage, localizedStatus } from './acp/language.mjs'
@@ -375,7 +376,7 @@ export function createTurnRunner({
   const persistent = state => !state.sessionId.startsWith('ephemeral:')
   function checkpoint(state, id, reply) {
     if (!id || sessions.get(state.key) !== state) return
-    const saved = { id, count: state.cursor, prefix: digest(state.historyKeys),
+    const saved = { id, count: state.cursor, prefix: digest(state.historyKeys), forkCut: state.forkCut,
       systemHash: state.systemHash, catalog: state.toolCatalogHash, reply: reply ? digest(reply.trim()) : null }
     state.confirmedSession = saved
     if (persistent(state)) store.put(state.key, saved)
@@ -609,6 +610,7 @@ export function createTurnRunner({
     model,
     reasoningEffort,
     messages = [],
+    fork,
     tools = [],
     system,
     cwd,
@@ -624,6 +626,9 @@ export function createTurnRunner({
     unpark(key)
     const state = await getState(key, role, sessionId, schemas, exposeTools)
     const catalogHash = digest(schemas.map(t => [t.name, canonicalToolArgs(t.inputSchema)]))
+    // Leave DSH's assembled system policy intact. The inherited transcript is
+    // represented only by the fork brief, never by live input or tool receipts.
+    if (fork) messages = messages.filter(m => m?.role === 'system' || !fork.ids.has(m?.id))
     const nonSys = (Array.isArray(messages) ? messages : []).filter(m => m && m.role !== 'system')
     const nextKeys = nonSys.map(messageKey)
     const saved = state.confirmedSession ?? (persistent(state) && store.get(key))
@@ -635,7 +640,8 @@ export function createTurnRunner({
     const acknowledged = nonSys[saved?.count]
     const editedReply = saved?.reply && acknowledged?.role === 'assistant' &&
       saved.reply !== digest(extractMessageTextLines(acknowledged).join(''))
-    if (authChanged || rewound || editedReply) {
+    state.forkCut = fork?.cut
+    if (authChanged || rewound || editedReply || (saved && saved.forkCut !== state.forkCut)) {
       diag('ACP rebuild: ' + (authChanged ? 'tool declarations changed' : 'history fork or compaction'))
       await resetState(key)
     } else if (firstUse && saved) {
@@ -764,8 +770,10 @@ export function createTurnRunner({
           ? { ...block, text: neutralizeSlashCommands(block.text) }
           : block
       ))
+      const forkBlocks = () => fork ? [{ type: 'text', text: neutralizeSlashCommands(forkBrief(fork, schemas)) }] : []
       const contentBlocks = mergeAdjacentTextBlocks([
         ...(prefixBlock ? [prefixBlock] : []),
+        ...(isFirstTurn ? forkBlocks() : []),
         ...(replayHistoryText ? [{ type: 'text', text: replayHistoryText }] : []),
         ...safeRawBlocks,
       ])
@@ -782,6 +790,7 @@ export function createTurnRunner({
         const history = formatReplayHistory(nonSys.slice(0, splitAt))
         return mergeAdjacentTextBlocks([
           ...(safeDshSystem ? [{ type: 'text', text: `<system-instructions>\n${safeDshSystem}\n</system-instructions>` }] : []),
+          ...forkBlocks(),
           ...(history ? [{ type: 'text', text: history }] : []),
           ...safeRawBlocks,
         ])

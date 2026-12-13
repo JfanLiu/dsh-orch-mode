@@ -1,4 +1,5 @@
 import { createTurnRunner } from './turn-runner.mjs'
+import { forkHistory } from './fork-history.mjs'
 import { logLine, resolveLogger } from './log.mjs'
 import { isDshConversationRequest, safeError } from './acp/protocol.mjs'
 
@@ -173,6 +174,7 @@ export function registerNormalAdapter({ ctx, bridge, turnRunner, attachments, ge
       yield* runner.stream({
         role: 'normal',
         sessionId: options.sessionId,
+        fork: await forkHistory(ctx.get('sessions')?.get?.(options.sessionId)),
         model: options.model,
         reasoningEffort: options.reasoningEffort,
         messages: options.messages,
