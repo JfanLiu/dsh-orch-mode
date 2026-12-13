@@ -28,6 +28,8 @@ class Mock extends LlmAdapter {
     const tools = req.tools?.map(t => t.name) ?? []
     const previous = req.messages.filter(m => m.role === 'tool').at(-1)
     const last = JSON.stringify(previous?.content ?? []).slice(0, 1200)
+    const guidance = JSON.stringify([req.systemPrompt,req.system,req.messages]).includes('The executor board is for the user')
+    assert.equal(guidance,req.sessionId===parent,'progress guidance must reach the planner only')
     if (req.sessionId === parent) {
       const n = this.plannerCalls++
       console.log('planner', n, tools.join(' '))
