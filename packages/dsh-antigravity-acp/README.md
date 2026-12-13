@@ -1,6 +1,6 @@
 # Antigravity ACP for DeepSeek Harness 0.3
 
-Development build 0.2.0-dev.4. After CLI replacement, check the running version in Settings → Antigravity ACP, not just the package list. Restart an idle host if the settings version is missing or stale. Only DSH-attributed default persona replacements are folded into the active prefix; custom notices and other policy updates are preserved. Tested against DSH 0.3.0-rc.1, Node 24.22.3 and Antigravity CLI 1.5.30. Each fresh MCP endpoint uses a distinct name and only that name is admitted. Do not install on DSH 0.2. This is a route to the official Antigravity CLI's stateful ACP agent, not a Gemini API client or a proxy.
+Development build 0.2.0-dev.5. After CLI replacement, check the running version in Settings → Antigravity ACP, not just the package list. Restart an idle host if the settings version is missing or stale. Only DSH-attributed default persona replacements are folded into the active prefix; custom notices and other policy updates are preserved. Tested against DSH 0.3.0-rc.1, Node 24.22.3 and Antigravity CLI 1.5.30. Each fresh MCP endpoint uses a distinct name and only that name is admitted. Do not install on DSH 0.2. This is a route to the official Antigravity CLI's stateful ACP agent, not a Gemini API client or a proxy.
 
 ## Setup
 
@@ -13,6 +13,8 @@ agy acp --login --app-data-dir agy-acp-probe --gemini-dir .gemini
 The settings panel can show the CLI path, copy the login command, or query usage on demand. The usage command may report a different default account. This plugin does not collect Google credentials or poll quota.
 
 ## Routing and continuity
+
+The official CLI manages ACP context. On DSH 0.3.0-rc.1 the adapter guards automatic pressure, model-switch and overflow compaction in stock BasicCompactionEngine instances. When switching away from ACP, automatic summaries that would otherwise call the last ACP answer use the selected API (explicit summary settings still win). This is a version-specific instance hook, removed on unload. Manual `/compact` is unchanged; do not direct background summaries to ACP. Custom Orch engines retain their own policy.
 
 Select `antigravity-acp` and a CLI-advertised model in DSH. Normal chat and both Orch roles use the same adapter. Re-select any old external Orch routes. `enableNormalMode` now controls this shared registration, `enableOrchMode` no longer creates another route, and `normalModeTools: false` disables tool access on this route, including Orch. Leave tools enabled for delegation. Switch at completed step boundaries; an operation already admitted by DSH remains DSH's responsibility.
 

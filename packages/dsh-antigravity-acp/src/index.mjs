@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path'
 import Schema from '@deepseek-ai/schemastery'
 import { createAcpBridge } from './acp/bridge.mjs'
 import { PROVIDER_ID, registerNormalAdapter } from './normal-adapter.mjs'
+import { installAutoPolicy } from './auto-compaction.mjs'
 import { forkRegistry } from './fork-history.mjs'
 import { sessionStore } from './session-store.mjs'
 import { createTurnRunner } from './turn-runner.mjs'
@@ -60,6 +61,7 @@ function applyInner(ctx, config = {}) {
 
   const runNormal = config.enableNormalMode !== false
   if (!runNormal) return
+  installAutoPolicy(ctx, PROVIDER_ID)
   const logger = resolveLogger(ctx)
   logLine(
     logger,
