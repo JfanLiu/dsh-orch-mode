@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 
 export const name = 'orch-smoke'
-export const inject = ['llm', 'agentPresets', 'agents', 'sessions']
+export const inject = ['llm', 'agentPresets', 'agents', 'sessions', 'tools']
 const parent = 'session-orch-smoke'
 const provider = 'orch-smoke'
 const model = 'local'
@@ -101,7 +101,13 @@ class Mock extends LlmAdapter {
   }
   async *stream(req) {
     try {
-      if (!req.purpose) {
+      const branch=req.sessionId===this.branchId && !req.purpose
+      if(branch) {
+        const input=asText(req)
+        assert.ok(input.includes('Independent Orch branch') && input.includes('Perform check 1') && !input.includes('DIRECT_SECRET'))
+        this.seenBranch=true
+      }
+      if (!req.purpose && !branch) {
         const planner = req.sessionId === parent
         const n = planner ? this.plannerCalls : this.executorCalls
         if (planner && n===9) {
@@ -131,7 +137,7 @@ class Mock extends LlmAdapter {
           assert.equal(req.model, model)
         }
       }
-      const block = req.purpose ? say('test') : this.respond(req)
+      const block = branch ? say('NEW_BRANCH_ONLY') : req.purpose ? say('test') : this.respond(req)
       yield { type: 'block-start', index: 0, blockType: block.type }
       yield block.type === 'text' ? { type: 'text-delta', index: 0, text: block.text }
         : { type: 'tool-call-delta', index: 0, id: block.id, name: block.name, argumentsDelta: block.arguments }
@@ -289,6 +295,65 @@ async function run(ctx, adapter) {
   assert.ok(!JSON.stringify(timeline).includes('BLUE_CHECK'))
   console.log('ORCH_TIMELINE_OK')
   console.log('ORCH_BOARD_OK')
+  await ctx.get('sessions').flush(agent.session)
+  const data=await ctx.get('sessionData').open(parent,{mode:'read'})
+  async function branch(at,id) {
+    const seed=await data.fork(id,{at,meta:{agentPreset:'orchestrator'}})
+    await seed.flush();await seed.close()
+    const fork=await ctx.agents.resume({resumeSessionId:id,agentOptions:{provider,model},setup:async scope=>{await ctx.agentPresets.mount(scope,'orchestrator')}})
+    await fork.agent.whenIdle()
+    await Promise.all([adapter.host.ensureBranch(fork.agent.session),adapter.host.ensureBranch(fork.agent.session)])
+    const b=await adapter.host.rpc('orch/board',{sessionId:id})
+    assert.ok(b.ok,JSON.stringify(b.error))
+    return b.value.executors
+  }
+  const ev=await data.readEvents()
+  const early=await branch(ev.find(e=>e.type==='turn/end').seq,'session-early')
+  assert.equal(early.length,1);assert.ok(early[0].childId && early[0].childId!==adapter.child)
+  const earlyData=await ctx.get('sessionData').open(early[0].childId,{mode:'read'})
+  assert.equal(earlyData.header.parentSession,'session-early')
+  const oldLog=JSON.stringify(await earlyData.readEvents())
+  assert.ok(oldLog.includes('Perform check 1') && !oldLog.includes('DIRECT_SECRET'))
+  const copied=await branch(ev.findLast(e=>e.type==='turn/end').seq,'session-branch')
+  assert.deepEqual(copied.map(m=>m.name),board.value.executors.map(m=>m.name))
+  assert.ok(copied.every(m=>!m.busy && !m.unread && m.childId && !board.value.executors.some(s=>s.childId===m.childId)))
+  assert.equal(copied[2].tags[0].text,'3/5');assert.equal(copied[2].task,'回归验收');assert.equal(copied[2].model,'executor-b')
+  assert.equal((await adapter.host.rpc('orch/chat',{action:'history',sessionId:'session-branch',childId:adapter.child})).ok,false)
+  const branchCard=await adapter.host.rpc('orch/activity',{sessionId:'session-branch',callId:'red-job',summary:true})
+  assert.equal(branchCard.value.events.at(-1).childId,copied[1].childId)
+  assert.equal((await adapter.host.rpc('orch/board',{sessionId:'session-branch',action:'timeline',executor:copied[2].id})).value.items.length,3)
+  adapter.branchId=early[0].childId
+  const chat=action=>adapter.host.rpc('orch/chat',{sessionId:'session-early',action,childId:adapter.branchId,text:'resume branch'})
+  assert.ok((await chat('history')).value.messages.some(m=>m.text.includes('Perform check 1')))
+  assert.ok((await chat('open')).ok)
+  assert.ok((await chat('send')).ok)
+  await adapter.host.whenDetachedIdle('session-early')
+  if(adapter.failures.length) throw adapter.failures[0]
+  assert.ok(adapter.seenBranch)
+  assert.ok((await chat('history')).value.messages.some(m=>m.text==='NEW_BRANCH_ONLY'))
+  assert.ok(!JSON.stringify(await adapter.host.rpc('orch/chat',{sessionId:parent,childId:adapter.child,action:'history'})).includes('NEW_BRANCH_ONLY'))
+  if(process.env.ORCH_TEST_ACP) {
+    const {forkRegistry,forkHistory}=await import(process.env.ORCH_TEST_ACP)
+    const registry=forkRegistry(remote)
+    const remove=ctx.tools.include(registry)
+    try {
+      const id='session-acp-standalone'
+      const seed=await data.fork(id,{at:ev.find(e=>e.type==='turn/end').seq})
+      await seed.flush();await seed.close()
+      const {agent:standalone}=await ctx.agents.resume({resumeSessionId:id,agentOptions:{provider:remote,model:'test'}})
+      standalone.model.select({provider:remote,model:'test'})
+      const tool=standalone.ctx.tools.get('acp_fork_history',standalone)
+      assert.ok(tool,'ACP history absent in the DSH tool registry')
+      const page=await tool.execute({},{agent:standalone})
+      assert.ok(page.messages.some(m=>m.text==='Test turn 1'))
+      assert.ok(!JSON.stringify(page).includes('Test turn 2'))
+      const child=await forkHistory({header:earlyData.header,inheritedEventCount:earlyData.inheritedEventCount,readEvents:(a,b)=>earlyData.readEvents(a,b)})
+      assert.ok(child.rows.some(r=>r.text.includes('Perform check 1')))
+      standalone.model.select({provider,model});assert.ok(!standalone.ctx.tools.get('acp_fork_history',standalone))
+      console.log('ACP_STANDALONE_AND_ORCH_FORK_OK')
+    } finally {remove()}
+  }
+  console.log('ORCH_FORK_OK')
   const redCard=await adapter.host.rpc('orch/activity',{sessionId:parent,callId:'red-job',summary:true})
   assert.equal(redCard.value.events.at(-1).executorName,'Red')
   assert.equal(redCard.value.events.at(-1).childId,adapter.red)

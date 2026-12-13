@@ -67,13 +67,13 @@ function page(events, start, inherited) {
 
 // Use only read leases. In particular, opening the viewer must not claim a
 // writer or recreate a child outside the parent's scoped tool admission.
-export async function chatHistory(ctx, parentId, childId, before) {
+export async function chatHistory(ctx, parentId, childId, before, ownBranch = false) {
   if (before !== undefined && !offset(before)) throw new TypeError('Invalid history cursor.')
   if (!parentId || !childId || parentId === childId) throw unavailable()
   const live = ctx.get('sessions')?.get(childId)
   if (live) {
     verify(live.header, parentId, childId)
-    const inherited = live.inheritedEventCount ?? 0
+    const inherited = ownBranch ? 0 : live.inheritedEventCount ?? 0
     const end = Math.min(before ?? live.seq, live.seq)
     if (end <= inherited) return { messages: [] }
     const start = Math.max(inherited, end - WINDOW)
@@ -86,7 +86,7 @@ export async function chatHistory(ctx, parentId, childId, before) {
   const handle = await store.open(childId, 'read')
   try {
     verify(handle.header, parentId, childId)
-    const inherited = handle.inheritedEventCount ?? 0
+    const inherited = ownBranch ? 0 : handle.inheritedEventCount ?? 0
     // JSONL stat may omit eventCount. A single tail discovery read avoids
     // repeated decompression of the same session for offset probes.
     const count = snapshot.eventCount

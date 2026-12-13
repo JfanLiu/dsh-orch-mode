@@ -4,7 +4,7 @@ import { invalid, memberOf } from './orch-team.js'
 
 // Only the current direct human request can opt a dispatch out of its scope.
 export function backgroundAllowed(session) {
-  for (let i=session.seq-1;i>=0;i--) {
+  for (let i=session.seq-1;i>=(session.inheritedEventCount??0);i--) {
     const event=session.eventAt(i)
     if (event?.type==='turn/start') return false
     if (event?.type!=='user/message' || event.data.source?.kind!=='user') continue

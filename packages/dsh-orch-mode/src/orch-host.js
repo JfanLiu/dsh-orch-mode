@@ -1,3 +1,4 @@
+import { branchJournal } from './orch-fork.js'
 import { setTags, trackRun, cleanTask } from './orch-board.js'
 import { backgroundAllowed, joinScope } from './orch-join.js'
 import { mailbox } from './orch-mail.js'
@@ -85,6 +86,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     return db
   }
 
+  const branches=branchJournal({ctx,root,open,attached})
   const catalog = () => appendExternalExecutors(ctx, directory.list(), executorId)
   const roleService = () => {
     try {
@@ -484,7 +486,9 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     chatDelta(id, delta) {
       if (delta) liveText.set(id, ((liveText.get(id) ?? '') + delta).slice(-64000))
     },
+    ensureBranch(session) {return branches.ensure(session,this.context)},
     observe(session, event) {
+      branches.observe(session,event)
       if (event.type === 'assistant/message') liveText.delete(session.id)
       if (!attached(session)) return
       join.observe(session,event)
@@ -502,6 +506,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       }
       try {
         const session = ctx.get?.('sessions')?.get(id), agent = ctx.get?.('agents')?.get(id)
+        if(session?.inheritedEventCount) await this.ensureBranch(session)
         if (endpoint === 'orch/board') {
           if (!attached(session)) return {ok:true,value:{enabled:false,executors:[]}}
           const main=storeFor(session)
@@ -539,7 +544,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
               return {ok:true,value:await executorAddress(ctx,id,childId,member?.name,signal)}
             }
             const { chatHistory } = await import('./orch-chat-history.js')
-            const page = await chatHistory(ctx, id, childId, before)
+            const page = await chatHistory(ctx, id, childId, before, current && main.branchReady?.())
             return { ok:true, value:{ ...page, busy:current && sessionsBusy.has(key), live:liveText.get(childId),
               error:chatErrors.get(childId), archived:!current, model:current ? executorRoute(db.selection()).model : undefined } }
           }
@@ -1036,6 +1041,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       plannerRunning.delete(session)
     },
     dispose() {
+      branches.close()
       this.context?.dispose()
       capabilities.clear()
       for (const controller of sessionsBusy.values()) controller.abort(new Error('Orchestrator unloaded'))

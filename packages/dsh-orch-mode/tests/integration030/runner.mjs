@@ -16,6 +16,7 @@ try {
   Object.assign(env, { DSH_HOME: join(scratch, 'state'), HOME: scratch, USERPROFILE: scratch,
     APPDATA: join(scratch, 'roaming'), LOCALAPPDATA: join(scratch, 'local'), DSH_PERMISSION_MODE: 'workspace-write',
     ORCH_SMOKE: '1', OTEL_SDK_DISABLED: 'true' })
+  if (process.env.ORCH_TEST_ACP) env.ORCH_TEST_ACP = process.env.ORCH_TEST_ACP
   const cli = join(dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh/package.json'))), 'lib', 'bin.js')
   // Resolve the original bare package specifiers from the patch's location,
   // without installing anything into the CLI profile or project node_modules.

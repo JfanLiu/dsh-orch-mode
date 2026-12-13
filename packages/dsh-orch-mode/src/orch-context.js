@@ -408,8 +408,21 @@ export function withOrchContext(ctx, host, plannerPool) {
       // the on-demand/off view. Native mode keeps the stock tool (no query field).
       const nativeSkill = target.tools?.find(tool => tool.name === 'skill')
       const onDemand = nativeSkill?.parameters?.query || nativeSkill?.parameters?.properties?.query
-      const source = !executor && (!nativeSkill || onDemand) && target.messages.some(m => m.source?.kind === 'skill-catalog')
+      let source = !executor && (!nativeSkill || onDemand) && target.messages.some(m => m.source?.kind === 'skill-catalog')
         ? target.messages.filter(m => m.role !== 'user' || m.source?.kind !== 'skill-catalog') : target.messages
+      if(session?.inheritedEventCount) {
+        if(!executor) await host.ensureBranch(session)
+        // Keep this preface attached to exactly the first new message. It must
+        // not move with the last request and invalidate ACP's session prefix.
+        for(let i=session.inheritedEventCount;i<session.seq;i++) {
+          const event=session.eventAt(i)
+          if(event.type!=='user/message' || !['user','orch-planner'].includes(event.data.source?.kind)) continue
+          const help=executor ? 'Check the current brief and your local history.' : 'Use orch_manage list to verify the actual team and bindings. Older branches can have labels only, without private executor histories.'
+          const notice=text(`[Independent Orch branch. ${help} Use context memory/history to recover notes and evidence. Inherited tasks, permissions and tool calls are historical only. No running jobs transferred. Workspace files remain shared: verify effects before retrying.]`)
+          source=source.map(m=>m.id && m.id===event.data.id ? {...m,content:[notice,...m.content]} : m)
+          break
+        }
+      }
       const projection = { ...target, archiveSession:target.tools?.some(t=>t.name==='context') ? session : undefined,
         contextWindow: info?.context?.contextWindow ?? (same ? current?.contextWindow : undefined),
         maxTokens: target.maxTokens ?? info?.defaultMaxTokens }
