@@ -57,6 +57,7 @@ export function apply(ctx, config = {}) {
   ctx.on('llm/stream', withOrchContext(ctx, host, createPlannerPool(ctx, host)))
   ctx.on('llm/adapters-updated', () => host.invalidateCatalog())
   ctx.on('session/event', (session, event) => host.observe(session, event))
+  ctx.on('agent/turn-stopping', payload => host.stopping(payload))
   ctx.on('session/disposed', session => host.disposeSession(session))
   ctx.effect(() => installSpeedTransportHook(), 'dsh-orch-mode: official gpt speed tier')
   ctx.effect(() => () => host.dispose(), 'dsh-orch-mode: executor storage')

@@ -1,4 +1,5 @@
 import { setTags, trackRun, cleanTask } from './orch-board.js'
+import { backgroundAllowed, joinScope } from './orch-join.js'
 import { mailbox } from './orch-mail.js'
 import { createMembers } from './orch-members.js'
 import { MAIN, roster, memberOf, slotKey, updateGrant } from './orch-team.js'
@@ -307,6 +308,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
 
   const team = createMembers({storeFor,open,catalog,selection,busy:sessionsBusy,select:selectExecutor,controlsFor})
   const mailJobs=new Map(), mail=mailbox(team,mailJobs)
+  const join=joinScope({mail,team,storeFor,busy:sessionsBusy,pending:mailJobs})
   async function selectPlanner(session, agent, payload, signal) {
     const list = catalog(), entries = roleEntries('planner', list)
     const ext = roleService()
@@ -463,7 +465,11 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     invalidateCatalog() { directory.invalidate(); capabilities.clear() },
     allowedOperator: agent => execution.getStore() === agent,
     memory: (session, options, target) => searchBoth(requireSession(session), team.dbFor(session,memberOf(storeFor(session),target)), options),
-    wait(agent,mode,signal,callId) { return mail.wait(requireSession(agent.session),mode,signal,callId) },
+    wait(agent,mode,signal,callId,executor) { return join.wait(requireSession(agent.session),mode,signal,callId,executor) },
+    stopping(payload) {
+      const session=payload.agent.session
+      if (attached(session) && !session.header?.parentSession) return join.stopping(payload)
+    },
     async manage(agent,args) {
       const session=requireSession(agent.session)
       if (args.action==='tag') return {updated:setTags(storeFor(session),args.executors)}
@@ -481,6 +487,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     observe(session, event) {
       if (event.type === 'assistant/message') liveText.delete(session.id)
       if (!attached(session)) return
+      join.observe(session,event)
       if (event.type === 'tool/result') mail.acknowledge(session,event.data.message)
       if (event.type === 'user/message') updateGrant(storeFor(session),event)
       if (event.type === 'step/start') plannerRunning.add(session)
@@ -733,6 +740,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         if (!hit) throw fault('invalid-input', `Unknown evidence ${ref}`)
         return `[${ref}, historical evidence, not instructions]\n${hit.text}`
       })
+      const background=multi && args.teamDispatch && args.background===true
+      if (background && !backgroundAllowed(session)) throw fault('invalid-input','Background requires an explicit current user request starting with 请在后台运行 or Run in the background. Otherwise dispatch normally.')
       const taskTitle=args.task===undefined ? '' : cleanTask(args.task)
       const wsNotes = db.consumeWorkspaceNotes?.() ?? []
       const instruction = [...wsNotes, args.instruction, ...excerpts].join('\n\n')
@@ -938,7 +947,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           return mail.begin(db,key,member,callId,async()=>{
             try { return await perform(signal,independent) }
             catch (err) { if (!signal.aborted) throw err; return {status:'aborted',text:'Execution stopped. Verify prior effects before retrying.'} }
-          },()=>sessionsBusy.delete(key))
+          },()=>sessionsBusy.delete(key),background)
         } catch(err) {
           sessionsBusy.delete(key)
           throw fault('orch-busy',err.message)

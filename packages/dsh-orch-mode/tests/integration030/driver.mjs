@@ -36,6 +36,20 @@ class Mock extends LlmAdapter {
       assert.ok(tools.includes('orch_work') && tools.includes('context'), 'missing planner tools')
       assert.equal(tools.includes('bash') || tools.includes('pwsh'), n >= 2, 'unexpected shell exposure for planner policy')
       assert.ok(!asText(req).includes(secret), 'the planner received raw shell evidence')
+      if (n===20) return call('foreground-red','orch_work',{executor:'Red',instruction:'RED_CHECK'})
+      if (n===21) {assert.ok(last.includes('running'),last);return say('Stopping early again')}
+      if (n===16) return call('detached','orch_work',{executor:'Red',background:true,instruction:'BACKGROUND_CHECK'})
+      if (n===17) {assert.ok(last.includes('running') && last.includes('background'),last);return say('Pending')}
+      if (n===18) return call('cancel-red','orch_wait',{mode:'cancel',executor:'Red'})
+      if (n===19) {assert.ok(last.includes('aborted'),last);return say('Cancelled')}
+      if (n===12) return call('unjoined','orch_work',{executor:'Blue',instruction:'JOIN_CHECK'})
+      if (n===13) return say('Premature response')
+      if (n===14) {
+        const incoming=req.messages.at(-1)
+        assert.ok(JSON.stringify(incoming).includes('[Orch join]') && JSON.stringify(incoming).includes('BLUE_DONE'))
+        return call('check-poll','orch_wait',{mode:'poll'})
+      }
+      if (n===15) {assert.ok(last.includes('ready') && !last.includes('Blue'),last);return say('ACCEPTED')}
       if (n===6) return call('red-job','orch_work',{executor:'Red',instruction:'RED_CHECK'})
       if (n===7) { assert.ok(last.includes('running'),last); return call('blue-job','orch_work',{executor:'Blue',task:'回归验收',instruction:'BLUE_CHECK'}) }
       if (n===8) { assert.ok(last.includes('running'),last); return call('wait-any','orch_wait',{mode:'any'}) }
@@ -216,6 +230,34 @@ async function run(ctx, adapter) {
   assert.equal(redCard.value.events.at(-1).executorName,'Red')
   assert.equal(redCard.value.events.at(-1).childId,adapter.red)
   console.log('ORCH_PARALLEL_STOP_OK')
+  agent.followup(createUserMessage({content:[say('Verify early close')],source:{kind:'user'}}))
+  await agent.whenIdle()
+  if (adapter.failures.length) throw adapter.failures[0]
+  assert.equal(adapter.plannerCalls,16)
+  console.log('ORCH_JOIN_OK')
+  agent.followup(createUserMessage({content:[say('请在后台运行 Red 的验证')],source:{kind:'user'}}))
+  await agent.whenIdle()
+  if (adapter.failures.length) throw adapter.failures[0]
+  assert.equal(adapter.plannerCalls,18)
+  assert.deepEqual((await adapter.host.wait(agent,'poll')).running,['Red'])
+  agent.followup(createUserMessage({content:[say('取消 Red')],source:{kind:'user'}}))
+  await agent.whenIdle()
+  if (adapter.failures.length) throw adapter.failures[0]
+  assert.equal(adapter.plannerCalls,20)
+  console.log('ORCH_BACKGROUND_CANCEL_OK')
+  const stopping=adapter.host.stopping
+  adapter.host.stopping=payload=>{
+    const blocked=stopping(payload)
+    if (payload.agent===agent) queueMicrotask(()=>agent.cancel({kind:'user'},{keepInbox:true}))
+    return blocked
+  }
+  agent.followup(createUserMessage({content:[say('Interrupt during join')],source:{kind:'user'}}))
+  await agent.whenIdle()
+  if (adapter.failures.length) throw adapter.failures[0]
+  assert.equal(adapter.plannerCalls,22)
+  const stopped=await adapter.host.wait(agent,'target',AbortSignal.timeout(3000),'check-stop','Red')
+  assert.equal(stopped.results[0].status,'aborted')
+  console.log('ORCH_JOIN_STOP_OK')
   await ctx.sessions.flush(agent.session)
   console.log('ORCH_NATIVE_TWO_TURNS_OK')
 }

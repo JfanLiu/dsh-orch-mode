@@ -100,16 +100,20 @@ export function apply(ctx, config = {}) {
   }))
   ctx.tools.register(defineTool({
     name:'orch_wait',
-    description:'Collect unfinished team handoffs: wait until any or all finish. Dispatch independent tasks first. Always collect results before final reply.',
-    parameters:{mode:{type:'string',enum:['any','all']}},timeoutMs:920000,
+    description:'Join team work before answering. any (default): collect ready results once one finishes. all: join all. target: join named executor. poll: immediate status only, no consumption. cancel: stop one named delegation and collect its outcome. Check errors; never silently retry writes. Use ask_user_question if a decision is needed during work.',
+    parameters:{mode:{type:'string',enum:['any','all','target','poll','cancel']},executor:{type:'string',description:'Name for target/cancel; optional for poll.'}},timeoutMs:920000,
     isConcurrencySafe:()=>false,
-    execute:async ({mode},{agent,signal,callId})=>JSON.parse(JSON.stringify(await host.wait(agent,mode,signal,callId))),output,
+    async execute({mode,executor},{agent,signal,callId}) {
+      try { return JSON.parse(JSON.stringify(await host.wait(agent,mode,signal,callId,executor))) }
+      catch(error) { if (error.code==='invalid-input') return {error:error.message}; throw error }
+    },output,
   }))
   ctx.tools.register(defineTool({
     name: 'orch_work',
     description: 'Delegate one coherent, outcome-focused brief to the persistent executor. Keep detailed inspection and multi-step execution in the executor; one executor returns a handoff; in teams this dispatches immediately. Use orch_wait after dispatching. Keep parallel writes disjoint.',
     parameters: {
       executor: {type:'string',description:'Required by name when multiple executors exist.'},
+      background: {type:'boolean',description:'Teams only. Omit unless the user explicitly asks to run in the background beyond this turn. Report pending work; no automatic wakeup.'},
       task: {type:'string',description:'Give each assignment a short, public task title in the user language (max 48 characters). No secrets or status; start and finish are recorded automatically.'},
       instruction: { type: 'string', required: true, description: 'Message for the persistent executor. Include constraints or answer its question.' },
     },
@@ -117,7 +121,7 @@ export function apply(ctx, config = {}) {
     isConcurrencySafe: () => false,
     async execute(args, toolContext) {
       try {
-        const reply = await host.run({ args: { mode: 'autonomous', teamDispatch:true, executor:args.executor, task:args.task, instruction: args.instruction }, toolContext, context: ctx, runExecutor: runNativeExecutor })
+        const reply = await host.run({ args: { mode: 'autonomous', teamDispatch:true, background:args.background, executor:args.executor, task:args.task, instruction: args.instruction }, toolContext, context: ctx, runExecutor: runNativeExecutor })
         // Optional host metadata may be undefined; DSH requires lossless JSON.
         const { process: _actions, ...handoff } = reply
         return JSON.parse(JSON.stringify({ ...handoff, role: 'executor' }))

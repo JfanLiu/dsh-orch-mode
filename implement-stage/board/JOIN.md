@@ -1,0 +1,5 @@
+# 1:N exit barrier
+
+Use the installed 0.3 `agent/turn-stopping` serial event. Planner only. No child reparenting or extra agent. A normal close waits for unsettled foreground delegations and delivers any unconsumed outcomes through same-turn `steer`. Acknowledgement follows committed messages, not dispatch. The hook is after assistant publication; it prevents the turn closing, not interim prose being displayed. Interrupted/cancelled/error outcomes must reach Planner too; no automatic retries. User stop aborts foreground jobs; independent direct chats are outside the group.
+
+`orch_wait`: any, all, target (one named member), poll (non-consuming status), cancel (named outstanding delegation then join). Decisions use DSH ask_user_question while the turn remains open. Explicit background requires a direct human instruction and per-dispatch opt-in. It can stay unread and running past this turn; no automatic model wake. The existing 1:1 synchronous path remains synchronous. Validate with a deliberately early final response, active waits, isolated cancellation, no duplicated results and real Web.
