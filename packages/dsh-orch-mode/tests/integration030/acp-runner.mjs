@@ -23,6 +23,7 @@ try {
   symlinkSync(resolve(dirname(cli), '../..'), join(modules, '@deepseek-ai'), 'junction')
   const patch = join(scratch, 'cordis.patch.yml')
   copyFileSync(resolve(here, '../../cordis.patch.yml'), patch)
+  if (process.argv[2] === '--warm') env.ORCH_ACP_PARK = '1'
   const live = process.argv[2] === '--live-gemini'
   if (live) Object.assign(env, { ORCH_LIVE_HOME: process.env.USERPROFILE, ORCH_LIVE_CLI: join(process.env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe') })
   const result = spawnSync(process.execPath, [cli, 'headless', '--patch', patch,

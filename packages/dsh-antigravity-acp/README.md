@@ -1,6 +1,6 @@
 # Antigravity ACP for DeepSeek Harness 0.3
 
-Development build 0.2.0-dev.1. Tested against DSH 0.3.0-rc.1, Node 24.22.3 and Antigravity CLI 1.5.30. Each fresh MCP endpoint uses a distinct name and only that name is admitted. Do not install on DSH 0.2. This is a route to the official Antigravity CLI's stateful ACP agent, not a Gemini API client or a proxy.
+Development build 0.2.0-dev.2. Tested against DSH 0.3.0-rc.1, Node 24.22.3 and Antigravity CLI 1.5.30. Each fresh MCP endpoint uses a distinct name and only that name is admitted. Do not install on DSH 0.2. This is a route to the official Antigravity CLI's stateful ACP agent, not a Gemini API client or a proxy.
 
 ## Setup
 
@@ -21,6 +21,12 @@ DSH owns conversation history, role separation, permissions, and tool dispatch. 
 Local SQLite state under the DSH state directory contains session IDs, hashed scope and history boundaries, and a restricted model catalog snapshot. It does not store message bodies or MCP credentials. The CLI manages its own transcript. Without a state directory the adapter falls back to memory. Catalog discovery can create a temporary CLI session; the cross-mount cache lasts six hours. The default `contextWindow` of 131072 is a configurable DSH switching budget, not an official model capacity.
 
 Defaults: 300 seconds to first progress, 600 seconds idle. Usage heartbeats are not progress. Tool waits pause the model timer. An entirely empty completion before tools can trigger one continuation; no visible answer after that, the observed quota warning, and cancellation are not successful answers.
+
+## Cache locality
+
+Keep a task on one DSH conversation and use the same model for adjacent steps when practical. Role changes and model switches remain supported. The CLI controls its own token cache; this plugin does not cache generated answers or share history across identities.
+
+After DSH releases a completed conversation handle, `warmSessionMs` retains the binding for 180000 ms by default (range 0–600000; 0 opts out). At most four released bindings are parked. MCP tools are detached while parked; the next request must supply its own declarations. Explicit close and plugin shutdown remain immediate. On reload only a transport update is sent when the policy is unchanged. A real policy change is sent in full. New endpoints still require fresh discovery. This does not override the official CLI's own retention limits.
 
 ## Offline validation
 

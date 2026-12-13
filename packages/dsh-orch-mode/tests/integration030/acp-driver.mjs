@@ -7,6 +7,7 @@ import { createTurnRunner } from '../../../dsh-antigravity-acp/src/turn-runner.m
 export const name = 'orch-acp-smoke'
 export const inject = ['llm', 'agentPresets', 'agents', 'sessions']
 const parent = 'session-orch-acp-smoke'
+const warm = process.env.ORCH_ACP_PARK === '1'
 const native = 'orch-native-test'
 const acpModel = 'gemini-offline'
 const rounds = Array.from({ length: 24 }, (_, i) => i + 1)
@@ -79,6 +80,10 @@ class LocalBridge {
       const planner = tools.includes('orch_work')
       const role = planner ? 'planner' : 'executor'
       const n = check.turn
+      const systemBytes = Buffer.byteLength(input.match(/<system-(instructions|update)>[\s\S]*?<\/system-\1>/)?.[0] ?? '')
+      console.log('ACP_BYTES', role, n, Buffer.byteLength(input), systemBytes, Boolean(options.verifyRebind))
+      this.bytes = (this.bytes ?? 0) + Buffer.byteLength(input)
+      this.systemBytes = (this.systemBytes ?? 0) + systemBytes
       assert.equal(route(n, planner), PROVIDER_ID)
       assert.ok(tools.includes('context'))
       const shell = tools.find(t => t === 'bash' || t === 'pwsh')
@@ -200,13 +205,14 @@ async function run(ctx, check, bridge, turnRunner) {
     assert.ok(textOf(work.message).includes(handoff(turn)))
     console.log('ORCH_ROLE_OK', turn, route(turn,true), route(turn,false), parent, shell.id)
     if (turn % 4 === 2) {
-      await Promise.all([parent, shell.id].map(id => turnRunner.disposeSession(id)))
-      assert.equal(bridge.sessions.size, 0, 'detach failed to clear transient ACP bindings')
+      await Promise.all([parent, shell.id].map(id => warm ? turnRunner.parkSession(id) : turnRunner.disposeSession(id)))
+      assert.equal(bridge.sessions.size, warm ? 2 : 0, 'unexpected live bindings after handle release')
     }
   }
   console.log('ACP_BINDINGS', { created: bridge.created, resumed: bridge.resumed })
+  console.log('ACP_TOTAL_BYTES', bridge.bytes, 'system', bridge.systemBytes)
   assert.equal(bridge.created, 2, 'one official ACP session per fixed role')
-  assert.equal(bridge.resumed, 12, 'both detached ACP sessions must be resumed after every release')
+  assert.equal(bridge.resumed, warm ? 0 : 12, 'only hard releases should require a reload')
   assert.equal(new Set(bridge.keys.values()).size, 2)
   assert.deepEqual(check.acpCalls, rounds.flatMap(n => ['planner','executor'].filter(role => route(n,role === 'planner') === PROVIDER_ID).map(role => role + ':' + n)))
   assert.equal(new Set(receipts.map(r => r.message.toolCallId)).size, rounds.length * 2)

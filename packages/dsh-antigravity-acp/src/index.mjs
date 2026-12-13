@@ -21,6 +21,7 @@ export const Config = Schema.object({
   geminiDir: Schema.string().default('.gemini').description('Gemini CLI config directory name passed to Antigravity ACP.'),
   enableNormalMode: Schema.boolean().default(true).description('Register the shared DSH 0.3 model route for chat and Orch.'),
   normalModeTools: Schema.boolean().default(true).description('Expose only DSH-admitted tools to the official CLI on this route.'),
+  warmSessionMs: Schema.number().min(0).max(600000).default(180000).description('Retain up to four idle CLI bindings after DSH releases a handle. Zero closes immediately.'),
   contextWindow: Schema.number().min(1024).default(131072).description('DSH history budget for model switching, not a provider capacity claim.'),
   promptTimeoutMs: Schema.number().default(600_000).description('Inactivity deadline (ms) while waiting for model progress within a prompt step. Default 600000 (10 min).'),
   firstEventTimeoutMs: Schema.number().default(300_000).description('Deadline (ms) waiting for the first model event of a prompt. Default 300000 (5 min).'),
@@ -85,14 +86,14 @@ function applyInner(ctx, config = {}) {
   const namespace = [agyPath, homeDir, config.appDataDir || 'agy-acp-probe', config.geminiDir || '.gemini']
   const catalogStore = sessionStore(stateRoot, namespace)
   const turnRunner = createTurnRunner({
-    bridge, attachments, getLocale, cwdForSession, normalModeTools, stateRoot, namespace,
+    bridge, attachments, getLocale, cwdForSession, normalModeTools, stateRoot, namespace, warmSessionMs: config.warmSessionMs,
   })
 
   // DSH owns both Orch identities. Do not register a competing external
   // executor or a second planner waterfall for the same provider/model.
   const unregister = registerNormalAdapter({ ctx, bridge, turnRunner, logger, catalogStore, contextWindow: config.contextWindow })
   ctx.on?.('session/disposed', session => {
-    if (session?.id) return turnRunner.disposeSession(session.id)
+    if (session?.id) return turnRunner.parkSession(session.id)
   })
   ctx.on?.('dispose', async () => {
     try { await unregister() } finally {

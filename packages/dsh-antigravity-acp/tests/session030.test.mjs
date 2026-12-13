@@ -199,3 +199,60 @@ test('reopened MCP listener gets a new exact identity; only the current server i
   assert.notEqual(names[0],names[1]);assert.equal(seen[0].id,seen[1].id)
   assert.ok(!seen[1].input.includes(names[0]))
 })
+
+const schema = name => ({name,parameters:{type:'object',properties:{file_path:{type:'string'}},required:['file_path']}})
+async function exposed(server) {
+  const response=await fetch(server.url,{method:'POST',redirect:'error',headers:{'content-type':'application/json',...Object.fromEntries(server.headers.map(h=>[h.name,h.value]))},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})})
+  return (await response.json()).result.tools.map(t=>t.name)
+}
+
+test('park disables tools immediately; next turn reuses endpoint and sends only the delta',async t=>{
+  const {start,seen,bridge}=fixture(t,{normalModeTools:true}),r=start(),servers=[]
+  bridge.behavior=async(o,id)=>{
+    const server=o.mcpServers[0];servers.push(server)
+    assert.deepEqual(await exposed(server),['read','test'])
+    return {sessionId:id,text:'ok',stopReason:'end_turn'}
+  }
+  const messages=[msg('u','first')],tools=[schema('test'),schema('read')],system='STABLE '.repeat(800)
+  await request(r,messages,{tools,system});await r.parkSession('dsh-1')
+  assert.deepEqual(await exposed(servers[0]),[])
+  assert.match(seen[0].input,/read\(file_path\)/)
+  messages.push(msg('a','ok','assistant'),msg('u2','next'))
+  await request(r,messages,{tools:tools.reverse(),system})
+  assert.equal(seen[1].input,'next');assert.equal(seen[0].id,seen[1].id)
+  assert.equal(servers[1].name,servers[0].name)
+  await r.disposeSession('dsh-1')
+  messages.push(msg('a2','ok','assistant'),msg('u3','another'))
+  await request(r,messages,{tools,system})
+  assert.equal(seen[2].id,seen[0].id);assert.notEqual(servers[2].name,servers[0].name)
+  assert.ok(seen[2].input.includes(servers[2].name));assert.doesNotMatch(seen[2].input,/STABLE/)
+  await r.disposeSession('dsh-1')
+  messages.push(msg('a3','ok','assistant'),msg('u4','updated'))
+  await request(r,messages,{tools,system:system+'\n\nREAD ONLY'})
+  assert.match(seen[3].input,/STABLE/);assert.match(seen[3].input,/READ ONLY/)
+  assert.ok(seen[3].input.includes(servers[3].name))
+})
+
+test('park never bypasses a change to tool permissions',async t=>{
+  const {start,seen}=fixture(t,{normalModeTools:true}),r=start(),messages=[msg('u','first')]
+  await request(r,messages,{tools:[schema('old_tool')]});await r.parkSession('dsh-1')
+  messages.push(msg('a','confirmed','assistant'),msg('u2','next'))
+  await request(r,messages,{tools:[schema('read')]})
+  assert.notEqual(seen[1].id,seen[0].id);assert.doesNotMatch(seen[1].input,/old_tool/)
+})
+
+test('idle cap, timer expiry and immediate opt-out release exactly once',async t=>{
+  for(const [ttl,count] of [[0,1],[180000,5],[20,1]]){
+    const {start,bridge}=fixture(t,{warmSessionMs:ttl}),r=start(),closed=[]
+    bridge.resetSession=async key=>{closed.push(key)}
+    for(let i=0;i<count;i++){
+      const sessionId='idle'+i
+      await request(r,[msg('u','first')],{sessionId});await r.parkSession(sessionId)
+    }
+    if(ttl===20){
+      await assert.rejects(request(r,[msg('u','first')],{sessionId:'idle0',signal:AbortSignal.abort()}))
+      await new Promise(resolve=>setTimeout(resolve,60))
+    }
+    assert.deepEqual(closed,['normal:idle0']);await r.dispose();assert.equal(closed.length,count)
+  }
+})
