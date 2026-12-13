@@ -1,6 +1,6 @@
 # Antigravity ACP for DeepSeek Harness 0.3
 
-Development build 0.2.0-dev.0. Tested offline against DSH 0.3.0-rc.1, Node 24.22.3. Do not install on DSH 0.2. This is a route to the official Antigravity CLI's stateful ACP agent, not a Gemini API client or a proxy.
+Development build 0.2.0-dev.1. Tested against DSH 0.3.0-rc.1, Node 24.22.3 and Antigravity CLI 1.5.30. Each fresh MCP endpoint uses a distinct name and only that name is admitted. Do not install on DSH 0.2. This is a route to the official Antigravity CLI's stateful ACP agent, not a Gemini API client or a proxy.
 
 ## Setup
 
@@ -24,4 +24,4 @@ Defaults: 300 seconds to first progress, 600 seconds idle. Usage heartbeats are 
 
 ## Offline validation
 
-Run `npm test` here and `node tests/integration030/acp-runner.mjs` from the sibling Orch package with the 0.3 SDK available. Live CLI rebind timing, model memory, account limits and online streaming still require separate verification.
+Run `npm test` here and `node tests/integration030/acp-runner.mjs` from the sibling Orch package with the 0.3 SDK available. A separate Windows-only `--live-gemini` flag on the Orch runner uses the signed-in official CLI and consumes quota. It tests real Gemini in both roles with a deterministic middle turn, not a second paid provider. It does not install the plugin or exercise the Web UI.

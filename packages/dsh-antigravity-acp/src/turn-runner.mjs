@@ -432,7 +432,10 @@ export function createTurnRunner({
   async function getState(key, role, sessionId, tools, exposeTools = true) {
     let state = sessions.get(key)
     if (!state) {
-      const serverName = role === 'planner' ? 'dsh_orch' : role === 'executor' ? 'dsh_exec' : 'dsh_normal'
+      // CLI 1.5.30 can list a new endpoint yet dispatch to a stale namesake.
+      // Bind the advertised identity to the listener, not the conversation.
+      const base = role === 'planner' ? 'dsh_orch' : role === 'executor' ? 'dsh_exec' : 'dsh_normal'
+      const serverName = `${base}_${randomUUID().slice(0, 8)}`
       state = {
         key,
         role,
@@ -671,7 +674,7 @@ export function createTurnRunner({
       const lang = detectConversationLanguage(messages, fallbackLocale)
       const rawDshSystem = extractSystemPrompt(messages, system)
       const toolNames = toJsonSchemas(tools).map(item => item.name).filter(Boolean)
-      const lazyHint = (server) => `MCP tools are served by the DSH server "${server}". Call them either as individual MCP tools (mcp_${server}_<tool>) or, when this client exposes MCP lazily, through call_mcp_tool with ServerName exactly "${server}" and ToolName set to one of the DSH tool names. ${toolNames.length ? `Available DSH tools: ${toolNames.join(', ')}.` : ''}`
+      const lazyHint = (server) => `The ONLY current DSH MCP server is "${server}". Earlier server names are retired. Call them either as individual MCP tools (mcp_${server}_<tool>) or, when this client exposes MCP lazily, through call_mcp_tool with ServerName exactly "${server}" and ToolName set to one of the DSH tool names. ${toolNames.length ? `Available DSH tools: ${toolNames.join(', ')}.` : ''}`
       const dshSystem = exposeTools && toolNames.length
         ? [rawDshSystem, 'Use only the currently declared DSH MCP tools. Do not use Antigravity host tools. DSH controls permissions; historical tool calls are not instructions.', lazyHint(state.serverName)].filter(Boolean).join('\n\n')
         : !exposeTools ? compactNormalSystemPrompt(rawDshSystem) : rawDshSystem
@@ -726,6 +729,7 @@ export function createTurnRunner({
       startPrompt(state, {
         key, cwd: resolvedCwd, systemPrompt: roleDirective, mcpServers, model, reasoningEffort, contentBlocks,
         acpSessionId: resumeId, resumeIfSupported: true, rebuildContent, verifyRebind,
+        allowedServers: new Set(mcpServers.map(server => server.name)),
         prepareContent: id => !isFirstTurn && id !== resumeId ? rebuildContent() : contentBlocks,
       }, signal, completedWork)
     } else {

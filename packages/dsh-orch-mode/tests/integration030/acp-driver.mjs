@@ -222,6 +222,10 @@ async function run(ctx, check, bridge, turnRunner) {
 export function apply(ctx) {
   assert.equal(process.env.ORCH_ACP_SMOKE, '1')
   const exit = ctx.get('appExit')
+  if (process.env.ORCH_LIVE_CLI) {
+    void import('./acp-live.mjs').then(m => m.runLive(ctx, new Native())).then(() => exit(0), e => { console.error(e); exit(1) })
+    return
+  }
   const check = new Native()
   const bridge = new LocalBridge(check)
   ctx.llm.registerAdapter([native], check)

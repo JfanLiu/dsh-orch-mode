@@ -184,3 +184,18 @@ for(const scenario of ['quota','empty','disconnect']) test(`ordinary tool bounda
     assert.equal(seen.length,1)
   }
 })
+
+test('reopened MCP listener gets a new exact identity; only the current server is admitted',async t=>{
+  const {start,bridge,seen}=fixture(t,{normalModeTools:true}),r=start(),names=[]
+  const opts={tools:[{name:'fetch_marker',parameters:{type:'object',properties:{}}}]}
+  bridge.behavior=(o,id)=>{
+    const name=o.mcpServers[0].name
+    assert.deepEqual([...o.allowedServers],[name]);names.push(name)
+    assert.ok(seen.at(-1).input.includes(name))
+    return {sessionId:id,text:'ok',stopReason:'end_turn'}
+  }
+  const m=[msg('u','one')];await request(r,m,opts);await r.disposeSession('dsh-1')
+  await request(r,[...m,msg('a','ok','assistant'),msg('v','two')],opts)
+  assert.notEqual(names[0],names[1]);assert.equal(seen[0].id,seen[1].id)
+  assert.ok(!seen[1].input.includes(names[0]))
+})
