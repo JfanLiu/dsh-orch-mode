@@ -1,3 +1,4 @@
+import { branchJournal } from './orch-fork.js'
 import { setTags, trackRun, cleanTask } from './orch-board.js'
 import { backgroundAllowed, joinScope } from './orch-join.js'
 import { mailbox } from './orch-mail.js'
@@ -85,6 +86,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     return db
   }
 
+  const branches=branchJournal({ctx,root,open,attached})
   const catalog = () => appendExternalExecutors(ctx, directory.list(), executorId)
   const roleService = () => {
     try {
@@ -465,7 +467,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     invalidateCatalog() { directory.invalidate(); capabilities.clear() },
     allowedOperator: agent => execution.getStore() === agent,
     memory: (session, options, target) => searchBoth(requireSession(session), team.dbFor(session,memberOf(storeFor(session),target)), options),
-    wait(agent,mode,signal,callId,executor) { return join.wait(requireSession(agent.session),mode,signal,callId,executor) },
+    wait(agent,mode,signal,callId,executor,timeoutMs) { return join.wait(requireSession(agent.session),mode,signal,callId,executor,timeoutMs) },
     stopping(payload) {
       const session=payload.agent.session
       if (attached(session) && !session.header?.parentSession) return join.stopping(payload)
@@ -476,7 +478,13 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       await directory.refresh()
       if (args.action==='create') team.add(session,agent,args.executors,args.group===true)
       else if (args.action!=='list') throw fault('invalid-input','Expected list, create or tag')
-      return { max:storeFor(session).team()?.max,executors:team.list(session,agent).map(({name,duty,selection,busy,intervened,unread,tags,status,task})=>({name,duty,model:selection,busy,intervened,unread,tags,status,task})),
+      const now=Date.now()
+      return { max:storeFor(session).team()?.max,executors:team.list(session,agent).map(member=>{
+        const {name,duty,selection,busy,intervened,unread,tags,status,task,startedAt,finishedAt}=member
+        const end=finishedAt ?? (busy ? now : undefined)
+        const progress=startedAt && end ? {elapsed_ms:Math.max(0,end-startedAt),...team.dbFor(session,member).activity?.progress?.()} : undefined
+        return {name,duty,model:selection,busy,intervened,unread,tags,status,task,progress}
+      }),
         models:catalog().filter(m=>!m.external).map(m=>m.id).slice(0,80) }
     },
     recordPlannerAux: (session, e) => storeFor(session).recordUsage('planner', e),
@@ -484,7 +492,9 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     chatDelta(id, delta) {
       if (delta) liveText.set(id, ((liveText.get(id) ?? '') + delta).slice(-64000))
     },
+    ensureBranch(session) {return branches.ensure(session,this.context)},
     observe(session, event) {
+      branches.observe(session,event)
       if (event.type === 'assistant/message') liveText.delete(session.id)
       if (!attached(session)) return
       join.observe(session,event)
@@ -502,6 +512,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       }
       try {
         const session = ctx.get?.('sessions')?.get(id), agent = ctx.get?.('agents')?.get(id)
+        if(session?.inheritedEventCount) await this.ensureBranch(session)
         if (endpoint === 'orch/board') {
           if (!attached(session)) return {ok:true,value:{enabled:false,executors:[]}}
           const main=storeFor(session)
@@ -539,7 +550,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
               return {ok:true,value:await executorAddress(ctx,id,childId,member?.name,signal)}
             }
             const { chatHistory } = await import('./orch-chat-history.js')
-            const page = await chatHistory(ctx, id, childId, before)
+            const page = await chatHistory(ctx, id, childId, before, current && main.branchReady?.())
             return { ok:true, value:{ ...page, busy:current && sessionsBusy.has(key), live:liveText.get(childId),
               error:chatErrors.get(childId), archived:!current, model:current ? executorRoute(db.selection()).model : undefined } }
           }
@@ -940,7 +951,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       const controller = new AbortController(), bound = AbortSignal.any([signal, controller.signal].filter(Boolean))
       sessionsBusy.set(key, controller)
 
-      if (multi && args.teamDispatch) {
+      if (args.teamDispatch) {
         try {
           const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(900000)])
           const independent={agent,signal,callId,toolStep:ToolStep.capture(agent.ctx.tools,agent)}
@@ -1036,6 +1047,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       plannerRunning.delete(session)
     },
     dispose() {
+      branches.close()
       this.context?.dispose()
       capabilities.clear()
       for (const controller of sessionsBusy.values()) controller.abort(new Error('Orchestrator unloaded'))

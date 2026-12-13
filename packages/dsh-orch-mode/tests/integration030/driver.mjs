@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 
 export const name = 'orch-smoke'
-export const inject = ['llm', 'agentPresets', 'agents', 'sessions']
+export const inject = ['llm', 'agentPresets', 'agents', 'sessions', 'tools']
 const parent = 'session-orch-smoke'
 const provider = 'orch-smoke'
 const model = 'local'
@@ -16,6 +16,8 @@ class Mock extends LlmAdapter {
   child = null
   failures = []
   started = Promise.withResolvers()
+  shellComplete = Promise.withResolvers()
+  releaseOne = Promise.withResolvers()
   kids = new Map()
   async listModels() { return Promise.all([model, 'planner-b', 'executor-b'].map(id => this.resolveModel(provider, id))) }
   async resolveModel(_, id) { return { provider, id, name: id, context: { contextWindow: id === 'executor-b' ? 65536 : 262144 }, defaultMaxTokens: 4096 } }
@@ -31,6 +33,32 @@ class Mock extends LlmAdapter {
     const guidance = JSON.stringify([req.systemPrompt,req.system,req.messages]).includes('The executor board is for the user')
     assert.equal(guidance,req.sessionId===parent,'progress guidance must reach the planner only')
     if (req.sessionId === parent) {
+      // Additional wait/inspect steps leave the original scenario numbering intact.
+      const prior=previous?.toolCallId
+      if(prior==='work-0' || prior==='work-2') {
+        assert.ok(last.includes('running') && !last.includes('HANDOFF_'),last)
+        return call('collect-'+prior,'orch_wait',{mode:'all',timeout_ms:prior==='work-0'?10:10000})
+      }
+      if(prior==='collect-work-0') {
+        assert.ok(JSON.parse(previous.content[0].text).timedOut,last)
+        return call('inspect-one','orch_manage',{action:'list'})
+      }
+      if(prior==='inspect-one') {
+        const one=JSON.parse(previous.content[0].text).executors[0]
+        assert.ok(one.busy && one.progress.toolCalls===1 && one.progress.elapsed_ms>=0,last)
+        assert.equal(one.progress.lastAction.phase,'succeeded');assert.ok(!last.includes(secret))
+        this.releaseOne.resolve()
+        console.log('ORCH_ONE_SOFT_WAIT_OK')
+        return call('rejoin-one','orch_wait',{mode:'any'})
+      }
+      if(prior==='red-job') {
+        assert.ok(last.includes('running'),last)
+        return call('wait-red-briefly','orch_wait',{mode:'target',executor:'Red',timeout_ms:10})
+      }
+      if(prior==='wait-red-briefly') {
+        assert.ok(JSON.parse(previous.content[0].text).timedOut,last)
+        console.log('ORCH_DISPATCH_AFTER_TIMEOUT_OK')
+      }
       const n = this.plannerCalls++
       console.log('planner', n, tools.join(' '))
       assert.ok(tools.includes('orch_work') && tools.includes('context'), 'missing planner tools')
@@ -101,7 +129,13 @@ class Mock extends LlmAdapter {
   }
   async *stream(req) {
     try {
-      if (!req.purpose) {
+      const branch=req.sessionId===this.branchId && !req.purpose
+      if(branch) {
+        const input=asText(req)
+        assert.ok(input.includes('Independent Orch branch') && input.includes('Perform check 1') && !input.includes('DIRECT_SECRET'))
+        this.seenBranch=true
+      }
+      if (!req.purpose && !branch) {
         const planner = req.sessionId === parent
         const n = planner ? this.plannerCalls : this.executorCalls
         if (planner && n===9) {
@@ -118,7 +152,11 @@ class Mock extends LlmAdapter {
           await this.started.promise
           if (red) { if(!req.signal.aborted)await new Promise(r=>req.signal.addEventListener('abort',r,{once:true}));return }
         }
-        const expected = !planner && n>=5 ? 'executor-b' : planner ? (n === 1 ? 'planner-b' : model) : (n === 1 ? 'executor-b' : model)
+        const prior=planner && req.messages.findLast(m=>m.role==='tool')?.toolCallId
+        if(!planner && n===1) {this.shellComplete.resolve();await this.releaseOne.promise}
+        if(prior==='collect-work-0') await this.shellComplete.promise
+        const switching=prior==='work-0' || prior==='collect-work-0'
+        const expected = !planner && n>=5 ? 'executor-b' : planner ? (switching ? req.model : n === 1 ? 'planner-b' : model) : (n === 1 ? 'executor-b' : model)
         assert.equal(req.model, expected)
         assert.equal(this.ctx.sessions.get(req.sessionId).requestHeader().config.model, expected)
         if (!planner && n === 0) {
@@ -131,7 +169,7 @@ class Mock extends LlmAdapter {
           assert.equal(req.model, model)
         }
       }
-      const block = req.purpose ? say('test') : this.respond(req)
+      const block = branch ? say('NEW_BRANCH_ONLY') : req.purpose ? say('test') : this.respond(req)
       yield { type: 'block-start', index: 0, blockType: block.type }
       yield block.type === 'text' ? { type: 'text-delta', index: 0, text: block.text }
         : { type: 'tool-call-delta', index: 0, id: block.id, name: block.name, argumentsDelta: block.arguments }
@@ -146,14 +184,20 @@ const remote='antigravity-acp', api='orch-test-api'
 class Pressure extends LlmAdapter {
   requests=[]
   async listModels(){return [await this.resolveModel(remote,'test'),await this.resolveModel(api,'test')]}
-  async resolveModel(provider,id){return {provider,id,name:id,context:{contextWindow:131072},defaultMaxTokens:4096}}
+  small=[]
+  async resolveModel(provider,id){return {provider,id,name:id,context:{contextWindow:provider===api?32768:131072},defaultMaxTokens:4096}}
   async *stream(req){
     this.requests.push([req.provider,req.purpose ?? 'chat'])
-    const block=say(req.purpose ? 'Retain test objective.' : 'ok')
-    yield {type:'block-start',index:0,blockType:'text'}
-    yield {type:'text-delta',index:0,text:block.text}
+    let block=say('ok')
+    if(req.provider===api){
+      this.small.push(asText(req))
+      if(this.small.length===1)block=call('page-archive','context',{action:'history',query:'length test 0'})
+      if(this.small.length===2)block=call('save-memory','context',{action:'memory',summary:'recorded objective from event zero'})
+    }
+    yield {type:'block-start',index:0,blockType:block.type}
+    yield block.type==='text'?{type:'text-delta',index:0,text:block.text}:{type:'tool-call-delta',index:0,id:block.id,name:block.name,argumentsDelta:block.arguments}
     yield {type:'block-end',index:0,block}
-    yield {type:'finish',reason:{kind:'stop'}}
+    yield {type:'finish',reason:{kind:block.type==='text'?'stop':'tool-calls'}}
   }
 }
 async function pressureTest(ctx,adapter){
@@ -165,14 +209,20 @@ async function pressureTest(ctx,adapter){
   assert.ok(!adapter.requests.some(([,k])=>k==='compaction'))
   agent.model.select({provider:api,model:'test'})
   await turn('switch out')
-  assert.ok(adapter.requests.some(([p,k])=>p===api && k==='compaction'),JSON.stringify(adapter.requests))
+  assert.ok(!adapter.requests.some(([,k])=>k==='compaction'),JSON.stringify(adapter.requests))
+  assert.equal(adapter.small.length,3,JSON.stringify(adapter.requests))
+  assert.ok(adapter.small.every(s=>s.length<87000 && s.includes('Orch working set') && s.includes('switch out')),JSON.stringify(adapter.small.map(s=>s.length)))
+  assert.ok(!adapter.small[0].includes('length test 0') && adapter.small[1].includes('abcdef ghijkl mnopqr'))
+  assert.ok(adapter.small[2].includes('Prior working note') && adapter.small[2].includes('recorded objective'))
+  console.log('ORCH_SMALL_WINDOW_RECOVERY_OK')
   assert.deepEqual(adapter.requests.at(-1),[api,'chat'])
   agent.model.select({provider:remote,model:'test'})
   await turn('switch back')
   assert.deepEqual(adapter.requests.at(-1),[remote,'chat'])
   assert.ok(!adapter.requests.some(([p,k])=>p===remote && k==='compaction'))
+  const {registerContextTool}=await import('../../src/orch-context.js')
   const childId='session-orch-pressure-child'
-  const child=await ctx.agents.create({sessionId:childId,meta:{parentSession:agent.id,origin:'subagent',delegationDepth:1,cwd:process.cwd()},agentOptions:{provider:remote,model:'test'},setup:async c=>{c.tools.restrict({allow:[]})}})
+  const child=await ctx.agents.create({sessionId:childId,meta:{parentSession:agent.id,origin:'subagent',delegationDepth:1,cwd:process.cwd()},agentOptions:{provider:remote,model:'test'},setup:async c=>{c.tools.restrict({allow:[]});registerContextTool(c,adapter.host,'executor')}})
   adapter.host.executorSessions.add(childId)
   try {
     const index=adapter.requests.length
@@ -181,6 +231,14 @@ async function pressureTest(ctx,adapter){
       await child.agent.whenIdle()
     }
     assert.deepEqual(adapter.requests.slice(index),Array.from({length:5},()=>[remote,'chat']))
+    child.agent.model.select({provider:api,model:'test'})
+    child.agent.followup(createUserMessage({content:[say('child switch out')],source:{kind:'orch-planner'}}))
+    await child.agent.whenIdle()
+    assert.equal(adapter.small.length,4)
+    assert.ok(adapter.small[3].includes('Orch working set') && adapter.small[3].includes('child switch out'))
+    assert.ok(!adapter.small[3].includes('recorded objective'))
+    assert.ok(!adapter.requests.some(([,k])=>k==='compaction'))
+    console.log('ORCH_CHILD_SMALL_WINDOW_OK')
   } finally {adapter.host.executorSessions.delete(childId)}
   console.log('ORCH_ACP_PRESSURE_OK')
 }
@@ -269,6 +327,65 @@ async function run(ctx, adapter) {
   assert.ok(!JSON.stringify(timeline).includes('BLUE_CHECK'))
   console.log('ORCH_TIMELINE_OK')
   console.log('ORCH_BOARD_OK')
+  await ctx.get('sessions').flush(agent.session)
+  const data=await ctx.get('sessionData').open(parent,{mode:'read'})
+  async function branch(at,id) {
+    const seed=await data.fork(id,{at,meta:{agentPreset:'orchestrator'}})
+    await seed.flush();await seed.close()
+    const fork=await ctx.agents.resume({resumeSessionId:id,agentOptions:{provider,model},setup:async scope=>{await ctx.agentPresets.mount(scope,'orchestrator')}})
+    await fork.agent.whenIdle()
+    await Promise.all([adapter.host.ensureBranch(fork.agent.session),adapter.host.ensureBranch(fork.agent.session)])
+    const b=await adapter.host.rpc('orch/board',{sessionId:id})
+    assert.ok(b.ok,JSON.stringify(b.error))
+    return b.value.executors
+  }
+  const ev=await data.readEvents()
+  const early=await branch(ev.find(e=>e.type==='turn/end').seq,'session-early')
+  assert.equal(early.length,1);assert.ok(early[0].childId && early[0].childId!==adapter.child)
+  const earlyData=await ctx.get('sessionData').open(early[0].childId,{mode:'read'})
+  assert.equal(earlyData.header.parentSession,'session-early')
+  const oldLog=JSON.stringify(await earlyData.readEvents())
+  assert.ok(oldLog.includes('Perform check 1') && !oldLog.includes('DIRECT_SECRET'))
+  const copied=await branch(ev.findLast(e=>e.type==='turn/end').seq,'session-branch')
+  assert.deepEqual(copied.map(m=>m.name),board.value.executors.map(m=>m.name))
+  assert.ok(copied.every(m=>!m.busy && !m.unread && m.childId && !board.value.executors.some(s=>s.childId===m.childId)))
+  assert.equal(copied[2].tags[0].text,'3/5');assert.equal(copied[2].task,'回归验收');assert.equal(copied[2].model,'executor-b')
+  assert.equal((await adapter.host.rpc('orch/chat',{action:'history',sessionId:'session-branch',childId:adapter.child})).ok,false)
+  const branchCard=await adapter.host.rpc('orch/activity',{sessionId:'session-branch',callId:'red-job',summary:true})
+  assert.equal(branchCard.value.events.at(-1).childId,copied[1].childId)
+  assert.equal((await adapter.host.rpc('orch/board',{sessionId:'session-branch',action:'timeline',executor:copied[2].id})).value.items.length,3)
+  adapter.branchId=early[0].childId
+  const chat=action=>adapter.host.rpc('orch/chat',{sessionId:'session-early',action,childId:adapter.branchId,text:'resume branch'})
+  assert.ok((await chat('history')).value.messages.some(m=>m.text.includes('Perform check 1')))
+  assert.ok((await chat('open')).ok)
+  assert.ok((await chat('send')).ok)
+  await adapter.host.whenDetachedIdle('session-early')
+  if(adapter.failures.length) throw adapter.failures[0]
+  assert.ok(adapter.seenBranch)
+  assert.ok((await chat('history')).value.messages.some(m=>m.text==='NEW_BRANCH_ONLY'))
+  assert.ok(!JSON.stringify(await adapter.host.rpc('orch/chat',{sessionId:parent,childId:adapter.child,action:'history'})).includes('NEW_BRANCH_ONLY'))
+  if(process.env.ORCH_TEST_ACP) {
+    const {forkRegistry,forkHistory}=await import(process.env.ORCH_TEST_ACP)
+    const registry=forkRegistry(remote)
+    const remove=ctx.tools.include(registry)
+    try {
+      const id='session-acp-standalone'
+      const seed=await data.fork(id,{at:ev.find(e=>e.type==='turn/end').seq})
+      await seed.flush();await seed.close()
+      const {agent:standalone}=await ctx.agents.resume({resumeSessionId:id,agentOptions:{provider:remote,model:'test'}})
+      standalone.model.select({provider:remote,model:'test'})
+      const tool=standalone.ctx.tools.get('acp_fork_history',standalone)
+      assert.ok(tool,'ACP history absent in the DSH tool registry')
+      const page=await tool.execute({},{agent:standalone})
+      assert.ok(page.messages.some(m=>m.text==='Test turn 1'))
+      assert.ok(!JSON.stringify(page).includes('Test turn 2'))
+      const child=await forkHistory({header:earlyData.header,inheritedEventCount:earlyData.inheritedEventCount,readEvents:(a,b)=>earlyData.readEvents(a,b)})
+      assert.ok(child.rows.some(r=>r.text.includes('Perform check 1')))
+      standalone.model.select({provider,model});assert.ok(!standalone.ctx.tools.get('acp_fork_history',standalone))
+      console.log('ACP_STANDALONE_AND_ORCH_FORK_OK')
+    } finally {remove()}
+  }
+  console.log('ORCH_FORK_OK')
   const redCard=await adapter.host.rpc('orch/activity',{sessionId:parent,callId:'red-job',summary:true})
   assert.equal(redCard.value.events.at(-1).executorName,'Red')
   assert.equal(redCard.value.events.at(-1).childId,adapter.red)

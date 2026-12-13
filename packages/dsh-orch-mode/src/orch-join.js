@@ -4,7 +4,7 @@ import { invalid, memberOf } from './orch-team.js'
 
 // Only the current direct human request can opt a dispatch out of its scope.
 export function backgroundAllowed(session) {
-  for (let i=session.seq-1;i>=0;i--) {
+  for (let i=session.seq-1;i>=(session.inheritedEventCount??0);i--) {
     const event=session.eventAt(i)
     if (event?.type==='turn/start') return false
     if (event?.type!=='user/message' || event.data.source?.kind!=='user') continue
@@ -26,14 +26,18 @@ export function joinScope({mail,team,storeFor,busy,pending}) {
   function abort(session) {
     if (pending.size) for (const m of team.rows(session)) stop(session,m,true)
   }
-  function wait(session,mode='any',signal,callId,executor) {
+  function wait(session,mode='any',signal,callId,executor,timeoutMs) {
     signal?.throwIfAborted()
     if (!['any','all','target','poll','cancel'].includes(mode)) throw invalid('Unknown wait mode')
     if (['target','cancel'].includes(mode) && !executor) throw invalid('Specify one executor by name')
     if (executor && (mode==='all' || mode==='any')) throw invalid('Use target for one executor')
+    const timed=mode!=='poll' && mode!=='cancel'
+    if (timeoutMs!==undefined && (!timed || !Number.isSafeInteger(timeoutMs) || timeoutMs<1 || timeoutMs>900000)) {
+      throw invalid('timeout_ms is only for any/all/target; use an integer from 1 to 900000.')
+    }
     const target=executor ? memberOf(storeFor(session),executor) : undefined
     if (mode==='cancel') stop(session,target,false)
-    return mail.wait(session,mode,signal,callId,{target})
+    return mail.wait(session,mode,signal,callId,{target,timeoutMs:timed ? timeoutMs??60000 : undefined})
   }
   function observe(session,event) {
     if (event.type==='turn/end') {

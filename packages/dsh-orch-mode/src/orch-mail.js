@@ -9,8 +9,8 @@ export function mailbox(team, pending) {
     const finish=async()=>{
       let result
       try {
-        const {status,text,evidence,brief,toolCalls,model}=await work()
-        result={...base,status,text:String(text??'').slice(0,24000),evidence,brief,toolCalls,model}
+        const {status,text,evidence,brief,toolCalls,model,checkpoint,changedFiles,changedFilesTotal,answerRef,budget}=await work()
+        result={...base,status,text:String(text??'').slice(0,24000),evidence,brief,toolCalls,model,checkpoint,changedFiles,changedFilesTotal,answerRef,budget}
       } catch (err) {
         result={...base,status:err?.name==='AbortError'?'aborted':'error',text:String(err?.message??err).slice(0,800)}
       }
@@ -19,7 +19,7 @@ export function mailbox(team, pending) {
     const job=Promise.resolve().then(finish)
     pending.set(key,job)
     void job.catch(()=>{})
-    return {...base,status:'running',text:background ? 'Explicit background work. Report it as pending; poll or collect later. No automatic wakeup.' : 'Dispatched. Start independent executors now, then call orch_wait before concluding. Do not repeat.'}
+    return {...base,status:'running',text:background ? 'Explicit background work. Report it as pending; poll or collect later. No automatic wakeup.' : 'Dispatched. Call orch_wait to collect the outcome. You may start other independent executors first. Do not resubmit.'}
   }
   function status(db,key) {
     const r=db.receipt?.()
@@ -40,7 +40,10 @@ export function mailbox(team, pending) {
       if (db.receipt()?.task===receipt.task) db.saveReceipt({...receipt,read:true})
     }
   }
-  async function wait(session,mode,signal,callId,{target,foreground=false}={}) {
+  async function wait(session,mode,signal,callId,{target,foreground=false,timeoutMs}={}) {
+    // One deadline across partial completions. Never abort the job or the
+    // foreground barrier when the planner's requested wait expires.
+    const deadline=timeoutMs===undefined ? Infinity : performance.now()+timeoutMs
     for (;;) {
       signal?.throwIfAborted()
       const finished=[], running=[], jobs=[]
@@ -55,22 +58,25 @@ export function mailbox(team, pending) {
         } else finished.push({member,receipt})
       }
       if (mode==='poll') return {running,ready:finished.map(({receipt:{executor,task,status}})=>({executor,task,status}))}
-      if (!jobs.length || (mode!=='all' && finished.length)) {
+      const ready=!jobs.length || (mode!=='all' && finished.length>0)
+      const remaining=deadline-performance.now()
+      if (ready || remaining<=0) {
         if (finished.length && callId) {
           const waiting=deliveries.get(session) ?? new Map()
           if(waiting.size>=32) waiting.delete(waiting.keys().next().value)
           waiting.set(callId,finished)
           deliveries.set(session,waiting)
         }
-        return {running,results:finished.map(({receipt})=>receipt)}
+        return {running,results:finished.map(({receipt})=>receipt),...(timeoutMs!==undefined && {timedOut:!ready})}
       }
-      let abort
-      const cancelled=new Promise((_,reject)=>{
+      let abort,timer
+      const wake=new Promise((resolve,reject)=>{
         abort=()=>reject(signal.reason)
         signal?.addEventListener('abort',abort,{once:true})
+        if (Number.isFinite(remaining)) timer=setTimeout(resolve,Math.ceil(remaining))
       })
-      try { await Promise.race([...jobs,cancelled]) }
-      finally { signal?.removeEventListener('abort',abort) }
+      try { await Promise.race([...jobs,wake]) }
+      finally { clearTimeout(timer); signal?.removeEventListener('abort',abort) }
     }
   }
   return {begin,wait,status,acknowledge}

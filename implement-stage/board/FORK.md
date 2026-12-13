@@ -1,0 +1,5 @@
+# Branch ownership and cuts
+
+0.3.0-rc.1 normal Web fork retains a contiguous prefix plus a tagged end-seed, but the main branch header has no source ID. Match only a checkpoint of that exact native prefix (workspace and immutable event identities), not labels, guessed filenames or current state. Capture the configured team and immutable evidence watermarks on real events, not authorizations. No checkpoints for side conversations. For old logs lacking a verifiable snapshot, preserve native history and recover only safe data, not another session's private child or newer settings. Existing active fork databases must not be reset.
+
+Initialize once before planner pre-step or first RPC; fork child data via DSH using the recorded owner and a cut no later than the checkpoint. Keep tasks, completed context and records, but never copy process IDs, native child IDs as active bindings, notification queues, grants, ACP resume keys, automatic actions, usage totals or active jobs. Explicitly label inherited outcomes as historical. File workspace stays shared. Test subsequent parent mutation, re-entry and native resume, and ordinary chats. No changes to stock DSH.

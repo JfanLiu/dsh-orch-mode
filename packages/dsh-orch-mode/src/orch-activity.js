@@ -17,6 +17,9 @@ export function openActivityLog(db, scrub) {
   const recordedChild = db.prepare(`SELECT 1 FROM orch_activity WHERE json_extract(event,'$.kind')='child' AND json_extract(event,'$.childId')=? LIMIT 1`)
   const waiters = new Map()
   const running = new Set()
+  // One admitted delegation per slot. Keep only non-sensitive counters and
+  // tool identity for the planner; UI labels can contain literal commands.
+  let progress
   const decode = row => ({ seq: row.seq, ...JSON.parse(row.event) })
   const wake = run => { for (const done of waiters.get(run) ?? []) done(true) }
   const append = (run, event) => {
@@ -43,6 +46,7 @@ export function openActivityLog(db, scrub) {
     })
   }
   return {
+    progress() { return progress ? {...progress} : undefined },
     ownsChild(id) { return !!recordedChild.get(id) },
     close() {
       for (const group of waiters.values()) for (const done of group) done(false)
@@ -73,6 +77,7 @@ export function openActivityLog(db, scrub) {
       const text = (s, n = 512) => typeof s === 'string' ? scrub(s).slice(0, n) : undefined
       const actions = new Map(), requests = new Set()
       const start = Date.now()
+      progress={toolCalls:0,modelCalls:0,lastActivityAt:start}
       let childId, tokens = 0, cached = 0, denominator = 0, contextTokens, contextWindow, route = model
       let cacheSamples = 0, usageCalls = 0, actualInput
       const emit = event => append(callId, executorName && ['start','finish'].includes(event.kind) ? { ...event, executorName } : event)
@@ -89,6 +94,7 @@ export function openActivityLog(db, scrub) {
             const ref = typeof e.ref === 'string' && /^x:\d{1,12}$/.test(e.ref) ? e.ref : undefined
             const label = text(e.label) || actions.get(id)?.action || text(e.tool) || '—'
             actions.set(id, { action: label, status: e.phase, ...(ref ? { ref } : {}) })
+            progress={...progress,toolCalls:actions.size,lastActivityAt:Date.now(),lastAction:{tool:text(e.tool,80),phase:e.phase}}
             emit({ kind: 'action', callId: id, phase: e.phase, label, tool: text(e.tool),
               input: text(e.input, 16384), output: text(e.output, ref ? 1800 : 16384), ref })
           } else if (e.type === 'compacted') {
@@ -107,6 +113,7 @@ export function openActivityLog(db, scrub) {
               if (e.requestId && requests.has(e.requestId)) return
               if (e.requestId) requests.add(e.requestId)
               usageCalls++
+              if(e.operation==='model') {progress.modelCalls++;progress.lastActivityAt=Date.now()}
               const read = valid(u?.cacheReadTokens) ? u.cacheReadTokens : 0
               const input = valid(u?.inputTokens) ? u.inputTokens + read + (valid(u.cacheWriteTokens) ? u.cacheWriteTokens : 0) : 0
               if (valid(u?.outputTokens)) tokens += input + u.outputTokens

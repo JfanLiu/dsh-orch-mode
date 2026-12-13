@@ -207,6 +207,53 @@ export function openOrchStore(root, sessionId) {
   return {
     activity,
     team: () => read('executor-roster'),
+    branchReady: () => read('orch-branch-ready')===true,
+    branchMark: () => save('orch-branch-ready',true),
+    branchPoint() {
+      const options=db.prepare(`SELECT k,v FROM state WHERE k LIKE '["model-options",%'`).all()
+      return {child:read('executor-child-session'),cursor:read('executor-human-cursor'),selection:read('executor'),
+        options,run:read('executor-last-run'),limit:head.get().id,timeline:latestEvent.get().seq,
+        activity:db.prepare('SELECT coalesce(max(seq),0) AS seq FROM orch_activity').get().seq}
+    },
+    branchRows: (after,limit) => db.prepare('SELECT * FROM evidence WHERE id>? AND id<=? ORDER BY id LIMIT 64').all(after,limit),
+    branchTimeline: limit=>db.prepare('SELECT * FROM orch_timeline WHERE seq<=? ORDER BY seq').all(limit),
+    branchCards: limit=>db.prepare(`SELECT * FROM orch_activity WHERE seq<=? AND run IN
+      (SELECT run FROM orch_activity WHERE seq<=? AND json_extract(event,'$.kind')='finish') ORDER BY seq`).iterate(limit,limit),
+    branchImport(source,point,child,cut) {
+      const owners=new Set()
+      transaction(()=>{
+        if(point.timeline) {
+          const row=db.prepare('INSERT OR IGNORE INTO orch_timeline(seq,member,event) VALUES(?,?,?)')
+          for(const item of source.branchTimeline(point.timeline)) row.run(item.seq,item.member,item.event)
+        }
+        if(point.activity) {
+          const row=db.prepare('INSERT OR IGNORE INTO orch_activity(seq,run,event,evidence) VALUES(?,?,?,?)')
+          for(const item of source.branchCards(point.activity)) {
+            const event=JSON.parse(item.event)
+            if(event.at>cut) continue
+            if(event.childId) event.childId=event.childId===point.child ? child : null
+            row.run(item.seq,item.run,JSON.stringify(event),item.evidence)
+            owners.add(item.run)
+          }
+        }
+        if (point.selection) save('executor',point.selection)
+        for(const {k,v} of point.options) put.run(k,v)
+        if (child) {
+          save('executor-child-session',child)
+          if (count(point.cursor)) save('executor-human-cursor',point.cursor)
+        }
+        if (point.run) save('executor-last-run',{...point.run,status:point.run.status==='running'?'interrupted':point.run.status})
+        const insert=db.prepare('INSERT OR IGNORE INTO evidence(id,at,run,kind,text) VALUES(?,?,?,?,?)')
+        let cursor=0
+        while(cursor<point.limit) {
+          const rows=source.branchRows(cursor,point.limit)
+          if(!rows.length) break
+          for(const row of rows) if(row.at<=cut) insert.run(row.id,row.at,row.run,row.kind,row.text)
+          cursor=rows.at(-1).id
+        }
+      })
+      return owners
+    },
     saveTeam(value, events=[]) {
       if (!events.length) return save('executor-roster',value)
       db.exec('SAVEPOINT orch_board')

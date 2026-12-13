@@ -62,7 +62,7 @@ export function updateGrant(db,event) {
 export function authorize(session, db, entries) {
   if (!Array.isArray(entries) || !entries.length) throw invalid('Specify executors.')
   let event
-  for (let i=session.seq-1; i>=0; i--) {
+  for (let i=session.seq-1; i>=(session.inheritedEventCount??0); i--) {
     const e=session.eventAt(i)
     if (e?.type==='user/message' && e.data.source?.kind==='user') { event=e; break }
   }
