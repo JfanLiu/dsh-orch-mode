@@ -12,6 +12,10 @@ window.__ModuleLoader__.load({
 			en: {
 				orchRoleSettings: "Orchestrator models",
 				orchTeamCount: "{n} executors",
+				orchCardsView: 'Switch to cards', orchRowsView: 'Switch to list',
+				orchStatusUpdated: 'Status / Updated', orchMemberModel: 'Executor / Model', orchTaskTags: 'Latest task and tags',
+				orchEarlier: 'Show previous values', orchHideEarlier: 'Hide previous values', orchOldTask: 'Previous task', orchOldTags: 'Previous tags',
+				orchDmLabel: 'Private chat', orchDmNote: 'Sent only to this executor, not the planner', orchDmPrompt: 'Message {name} directly…',
 				orchTeamAdd: "Add executor",
 				orchTeamMain: "Primary",
 				orchTeamName: "Name",
@@ -23,7 +27,14 @@ window.__ModuleLoader__.load({
 				orchLatest: 'Latest task', orchCurrent: 'Current task', orchTimeline: 'Timeline', orchAllMembers: 'All', orchMoreEvents: 'Show earlier events',
 				orchNoEvents: 'Task and label changes will appear here.', orchStarted: 'Started', orchRetitled: 'Task updated', orchRelabeled: 'Labels changed', orchCleared: 'Cleared', orchAgain: 'Retry',
 				orchInterrupted: "Interrupted",
-				orchUnread: "Unread",
+				orchUnread: "Awaiting planner review",
+				orchWorkingCount: "Working: {n}",
+				orchReviewCount: "Awaiting review: {n}",
+				orchWorkingSolo: "Executor working",
+				orchReviewSolo: "Awaiting review",
+				orchWorkHint: "You can keep messaging the planner. Open this menu to stop a running executor.",
+				orchSeatSettings: 'Orchestration settings', orchSeatMembers: 'Executors', orchSeatPrimary: 'Primary', orchSeatManage: 'Manage team', orchSeatBack: 'Back to executors',
+				orchSeatUsage: 'Total usage', orchSeatActions: 'Actions', orchSeatChat: 'Chat', orchSeatModel: 'Model', orchSeatCurrent: 'Current model', orchSeatOthers: 'Other models', orchSeatNext: 'Applies next step', orchSeatSession: 'This session', orchSeatAll: 'All models', orchSeatStats: 'Usage by role',
 				orchIntervened: "User intervened",
 				orchNoChat: "No conversation yet",
 				orchManage: "Manage",
@@ -88,6 +99,12 @@ window.__ModuleLoader__.load({
 				orchExchangeBrief: "Planner → Executor",
 				orchExchangeReply: "Executor → Planner",
 				orchExchangeProcess: "Execution steps",
+				orchCardDelivery: "Handoff",
+				orchCardRequest: "Assignment",
+				orchCardFull: "Read full handoff",
+				orchCardLess: "Show less",
+				orchCardNoSteps: "No recorded steps",
+				orchCardAwaiting: "Waiting for handoff…",
 				orchStatusProposed: "Proposal ready",
 				orchExchangePending: "Sending…",
 				orchExchangeRunning: "Running…",
@@ -176,6 +193,10 @@ window.__ModuleLoader__.load({
 			zh: {
 				orchRoleSettings: "编排模型设置",
 				orchTeamCount: "{n} 个执行者",
+				orchCardsView: '切换为卡片', orchRowsView: '切换为列表',
+				orchStatusUpdated: '状态 / 更新', orchMemberModel: '执行者 / 模型', orchTaskTags: '最近任务与标签',
+				orchEarlier: '查看旧值', orchHideEarlier: '收起旧值', orchOldTask: '原任务', orchOldTags: '原标签',
+				orchDmLabel: '私聊', orchDmNote: '仅发送给此执行者，不同步给 Planner', orchDmPrompt: '直接问 {name}…',
 				orchTeamAdd: "添加执行者",
 				orchTeamMain: "主执行者",
 				orchTeamName: "名称",
@@ -187,7 +208,14 @@ window.__ModuleLoader__.load({
 				orchLatest: '最近任务', orchCurrent: '当前任务', orchTimeline: '执行时间线', orchAllMembers: '全部', orchMoreEvents: '查看更早记录',
 				orchNoEvents: '暂无记录。派发任务或修改标签后，变化会显示在这里。', orchStarted: '开始', orchRetitled: '任务更新', orchRelabeled: '标签变更', orchCleared: '已清空', orchAgain: '重试',
 				orchInterrupted: "已中断",
-				orchUnread: "未读",
+				orchUnread: "待编排验收",
+				orchWorkingCount: "工作中 {n}",
+				orchReviewCount: "待验收 {n}",
+				orchWorkingSolo: "执行者工作中",
+				orchReviewSolo: "待验收",
+				orchWorkHint: "可以继续给编排模型发消息。展开菜单可停止正在工作的执行者。",
+				orchSeatSettings: '编排设置', orchSeatMembers: '执行者', orchSeatPrimary: '主', orchSeatManage: '管理团队', orchSeatBack: '返回执行者',
+				orchSeatUsage: '累计用量', orchSeatActions: '操作', orchSeatChat: '私聊', orchSeatModel: '执行模型', orchSeatCurrent: '当前模型', orchSeatOthers: '其他模型', orchSeatNext: '下个推理步骤生效', orchSeatSession: '当前会话', orchSeatAll: '全部模型', orchSeatStats: '分角色用量',
 				orchIntervened: "已介入",
 				orchNoChat: "尚无会话",
 				orchManage: "管理",
@@ -252,6 +280,12 @@ window.__ModuleLoader__.load({
 				orchExchangeBrief: "编排 → 执行",
 				orchExchangeReply: "执行 → 编排",
 				orchExchangeProcess: "执行过程",
+				orchCardDelivery: "交付结果",
+				orchCardRequest: "派发指令",
+				orchCardFull: "阅读完整交付",
+				orchCardLess: "收起全文",
+				orchCardNoSteps: "暂无执行记录",
+				orchCardAwaiting: "等待执行者交付…",
 				orchStatusProposed: "已提出方案",
 				orchExchangePending: "正在发送…",
 				orchExchangeRunning: "执行中…",
@@ -936,7 +970,9 @@ window.__ModuleLoader__.load({
 					const member = snapshot.executors.find(m => m.id === executor);
 					if (!member && action !== 'add') return 'stale';
 					if (action === 'stop') {
-						if (!member.busy || !childId || member.childId !== childId) return 'stale';
+						const latest = board.getSnapshot();
+						if (latest.stale || !member.busy || !childId || member.childId !== childId) return 'stale';
+						if (latest.members.length && !latest.members.some(m => m.id === executor && m.childId === childId && m.busy)) return 'stale';
 						try {
 							const result = await rpc('orch/chat', { sessionId, childId, action });
 							return result?.ok ? 'ok' : { error: result?.error?.message };
@@ -1614,6 +1650,20 @@ window.__ModuleLoader__.load({
 					el('button', { type: 'button', className: 'dshOrchButton', 'data-danger': action === 'remove' || undefined,
 						onClick: submit, disabled: invalid }, t(action === 'remove' ? 'orchTeamRemove' : action === 'add' ? 'orchTeamAdd' : 'orchTeamApply'))));
 		}
+		// Stable across slots and historical events; never use roster index as identity.
+		function executorAvatar(name) {
+			const label=String(name||'').trim(), words=label.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+			const initials=words.length>1 ? Array.from(words[0])[0]+Array.from(words[1])[0] : Array.from(words[0]||label||'?').slice(0,2).join('');
+			let hash=0;
+			for (const ch of label.toLowerCase()) hash=(Math.imul(hash,31)+ch.codePointAt(0))>>>0;
+			const colors=['#536fc6','#178193','#3f967b','#9e665e','#b65d88','#4073db','#a57244','#5767ad','#bd5075','#128a79','#bd7517','#824bd5','#15819d','#934eb8','#5e8b39','#516ea7'];
+			return el('span',{className:'dshOrchAvatar','aria-hidden':true,style:{'--orch-person':colors[(hash>>>7)%colors.length]}},initials.toUpperCase());
+		}
+		function shortModel(label) {
+			const full=String(label||'').trim(), name=full.split('/').pop()||full;
+			return name.replace(/^gemini-(\d+(?:\.\d+)?)-([a-z]+)/i,(_,n,k)=>'Gemini '+n+' '+k[0].toUpperCase()+k.slice(1))
+				.replace(/^deepseek-v([\d.]+)-(flash|pro)$/i,(_,n,k)=>'DeepSeek V'+n+' '+k[0].toUpperCase()+k.slice(1));
+		}
 		function BoardView(props) {
 			const preset = props.useProjection?.('agentPreset');
 			if (!props.available || !props.store?.board || !props.childView && preset && preset !== ORCH_PRESET)
@@ -1632,17 +1682,21 @@ window.__ModuleLoader__.load({
 		function timelineRow(item,t) {
 			const previous=item.before, renamed=previous && previous.task!==item.task;
 			const [status,tone]=item.kind==='change' ? [renamed?'orchRetitled':'orchRelabeled','purple'] : item.kind==='start' ? ['orchStarted','blue'] : memberStates[item.status] ?? memberStates.error;
-			const date=new Date(item.at), clock=date.toLocaleDateString(undefined,{month:'2-digit',day:'2-digit'})+' '+formatClock(item.at);
-			const removed=(previous?.tags??[]).filter(old=>!item.tags.some(tag=>old.text===tag.text && old.color===tag.color));
+			const date=new Date(item.at), clock=formatClock(item.at);
+			const oldTags=previous?.tags??[];
+			const changed=item.kind==='change' && (renamed && previous.task || oldTags.length);
 			const chip=(tag,del)=>react_jsx_runtime.jsx(del?'del':'span',{className:'dshOrchTag','data-tone':tag.color,children:tag.text},String(del)+tag.text);
 			return react_jsx_runtime.jsxs('li',{className:'dshOrchEvent','data-tone':tone,'data-kind':item.kind,children:[
 				el('time',{dateTime:date.toISOString(),title:date.toLocaleString()},clock),
-				el('div',{className:'dshOrchEventBody'},el('strong',null,item.name),el('span',{className:'dshOrchAction'},t(status)),
-					renamed && previous.task && el('del',null,previous.task),renamed && previous.task && ' → ',
+				el('div',{className:'dshOrchEventBody'},executorAvatar(item.name),el('strong',null,item.name),el('span',{className:'dshOrchAction'},t(status)),
 					(item.task || renamed) && el('span',{className:'dshOrchEventTask'},item.task || t('orchCleared')),
 					item.kind==='finish' && Number.isFinite(item.startedAt) && el('span',{className:'dshOrchBoardMeta'},`${Math.max(0,item.at-item.startedAt)/1000 < 1 ? '<1' : Math.round((item.at-item.startedAt)/1000)} s`),
-					removed.map(tag=>chip(tag,true)),removed.length>0 && ' → ',item.kind==='change' && item.tags.map(tag=>chip(tag,false)),
-					removed.length>0 && !item.tags.length && el('span',{className:'dshOrchBoardMeta'},t('orchCleared')))
+					item.kind==='change' && item.tags.length>0 && el('div',{className:'dshOrchTags'},item.tags.map(tag=>chip(tag,false))),
+					oldTags.length>0 && !item.tags.length && el('span',{className:'dshOrchBoardMeta'},t('orchCleared')),
+					!!changed && el('details',{className:'dshOrchEarlier'},
+						el('summary',null,el('span',null,t('orchEarlier')),el('span',null,t('orchHideEarlier'))),
+						renamed && previous.task && el('div',null,t('orchOldTask'),'　',el('del',null,previous.task)),
+						oldTags.length>0 && el('div',{className:'dshOrchTags'},t('orchOldTags'),oldTags.map(tag=>chip(tag,!item.tags.some(cur=>cur.text===tag.text && cur.color===tag.color))))))
 			]},item.seq);
 		}
 		function TimelineRows({board,filter,version,t}) {
@@ -1665,22 +1719,59 @@ window.__ModuleLoader__.load({
 				return ()=>control.abort();
 			},[board,filter,version,cursor,retry]);
 			return el('div',{'aria-busy':pending},
-				page?.items.length ? el('ol',null,page.items.map(item=>timelineRow(item,t))) : !error && el('p',{className:'dshOrchBoardMeta'},t(page?'orchNoEvents':'orchBoardLoading')),
+				page?.items.length ? el('ol',null,page.items.flatMap((item,i,items)=>{
+					const day=new Date(item.at), row=timelineRow(item,t);
+					if (i && new Date(items[i-1].at).toDateString()===day.toDateString()) return [row];
+					return [react_jsx_runtime.jsx('li',{className:'dshOrchDay',children:day.toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'})},'day:'+item.seq),row];
+				})) : !error && el('p',{className:'dshOrchBoardMeta'},t(page?'orchNoEvents':'orchBoardLoading')),
 				error && el('button',{className:'dshOrchButton',type:'button',onClick:()=>reload(v=>v+1)},t('orchCardOffline')+' · '+t('orchAgain')),
 				!!page?.before && !error && el('button',{className:'dshOrchButton',type:'button',disabled:pending,onClick:()=>{setCursor(page.before);reload(v=>v+1)}},t('orchMoreEvents')));
 		}
-		function BoardSettings({store,state,t,sessionId,modelDirectories}) {
+		function BoardSettings({store,state,t,sessionId,modelDirectories,openChat}) {
 			const dir=findModelDirectory(modelDirectories,sessionId);
 			const native=react.useMemo(()=>bindModelDirectory(dir),[dir]);
 			const directory=react.useSyncExternalStore(native.subscribe,native.getSnapshot,native.getServerSnapshot);
 			react.useEffect(()=>{native.load();store.refresh?.(true,true)},[native,store]);
-			return react_jsx_runtime.jsx(TeamRoster,{state,t,store,groups:directory?.groups,wide:true});
+			return react_jsx_runtime.jsx(TeamRoster,{state,t,store,groups:directory?.groups,wide:true,openChat});
+		}
+		// The planner can be idle between dispatch and delivery. Keep the shared
+		// board live even with the picker closed; never take over the composer.
+		function workSummary({ members, stale }, t, compact) {
+			const working = members.filter(m => m.busy || m.status === 'running');
+			const review = members.filter(m => m.unread && !m.busy && m.status !== 'running');
+			if (!working.length && !review.length) return null;
+			const parts = [];
+			if (working.length) parts.push(members.length === 1 ? t('orchWorkingSolo') : fill(t('orchWorkingCount'), { n: working.length }));
+			if (review.length) parts.push(members.length === 1 ? t('orchReviewSolo') : fill(t('orchReviewCount'), { n: review.length }));
+			const label = stale ? t('orchCardOffline') : parts.join(' · ');
+			return el('span', { className: 'dshOrchWorkSummary', role: 'status', 'aria-atomic': true,
+				'data-phase': stale ? 'offline' : working.length ? 'running' : 'review',
+				title: compact && !stale ? label + ' · ' + t('orchWorkHint') : label }, label);
+		}
+		function WorkBadge({ board, t }) {
+			return workSummary(react.useSyncExternalStore(board.subscribe, board.getSnapshot, board.getSnapshot), t, true);
 		}
 		function ExecutorBoard({ t, store, openChat, sessionId, modelDirectories }) {
 			const {board}=store;
 			const state=react.useSyncExternalStore(store.subscribe,store.getSnapshot,store.getSnapshot);
 			const [manage,setManage]=react.useState(false);
+			const layoutKey='dsh-orch-mode:board-layout';
+			const [layout,selectLayout]=react.useState(()=>{
+				try { if (localStorage.getItem(layoutKey)==='list') return 'list'; } catch {}
+				return 'cards';
+			});
+			const root=react.useRef(null);
+			function switchView(next) {
+				setManage(false); selectLayout(next);
+				if(root.current) root.current.scrollTop=0;
+				try { localStorage.setItem(layoutKey,next); } catch {}
+			}
 			const { members, stale, version } = react.useSyncExternalStore(board.subscribe, board.getSnapshot, board.getSnapshot);
+			react.useEffect(()=>{
+				if(!members?.length || !root.current) return;
+				const frame=requestAnimationFrame(()=>root.current?.scrollIntoView({block:'start',inline:'nearest'}));
+				return ()=>cancelAnimationFrame(frame);
+			},[!!members?.length,manage]);
 			if (!members.length) return el('div', { className: 'dshOrchBoardEmpty', role: 'status' }, t(stale ? 'orchCardOffline' : 'orchBoardLoading'));
 			const card = m => {
 				const [label, tone] = memberStates[m.status];
@@ -1692,33 +1783,51 @@ window.__ModuleLoader__.load({
 				const action = m.childId ? fill(t('orchTeamOpen'), { name: m.name }) : t('orchNoChat');
 				return react_jsx_runtime.jsxs('button', {
 					type: 'button', className: 'dshOrchBoardCard', 'data-executor': m.id, 'data-status': m.status,
-					title: action, disabled: !m.childId, onClick: () => openChat(m.childId, m.name),
+					title: [action,m.duty].filter(Boolean).join('\n'), disabled: !m.childId, onClick: () => openChat(m.childId, m.name),
 					children: [
-						el('span', { className: 'dshOrchIdentity' }, el('strong', null, m.name),
+						el('span', { className: 'dshOrchIdentity' }, executorAvatar(m.name),el('strong', null, m.name),
 							el('span', { className: 'dshOrchStatus', 'data-tone': tone }, t(label))),
-						m.task && el('span',{className:'dshOrchTask'},el('small',null,t(m.busy && m.startedAt?'orchCurrent':'orchLatest')),el('strong',null,m.task)),
-						m.tags.length > 0 && el('span', { className: 'dshOrchTags' }, m.tags.map(({ text, color }, i) =>
-							react_jsx_runtime.jsx('span', { className: 'dshOrchTag', 'data-tone': color, children: text }, i))),
-						m.duty && el('span', { className: 'dshOrchDuty' }, m.duty),
-						meta && el('span', { className: 'dshOrchBoardMeta' }, meta),
-						el('span', { className: 'dshOrchBoardFoot' },
+						el('span',{className:'dshOrchAssignment'},
+							m.task && el('strong',{className:'dshOrchTask'},el('small',null,t(m.busy && m.startedAt?'orchCurrent':'orchLatest')),m.task),
+							m.tags.length > 0 && el('span', { className: 'dshOrchTags' }, m.tags.map(({ text, color }, i) =>
+								react_jsx_runtime.jsx('span', { className: 'dshOrchTag', 'data-tone': color, children: text }, i))),
 							!!m.unread && el('span', { className: 'dshOrchFlag' }, t('orchUnread')),
-							!!m.intervened && el('span', { className: 'dshOrchFlag' }, t('orchIntervened')),
-							when, el('span', { className: 'dshOrchBoardLink', 'aria-label': action }, m.childId ? t('orchChatOpen') + ' →' : action))
+							!!m.intervened && el('span', { className: 'dshOrchFlag' }, t('orchIntervened'))),
+						el('span', { className: 'dshOrchBoardFoot' },
+							m.model && el('span', { className: 'dshOrchBoardMeta',title:meta }, shortModel(m.model)),
+							el('span',{className:'dshOrchWhen'},when), el('span', { className: 'dshOrchBoardLink', 'aria-label': action }, m.childId ? t('orchDmLabel') + ' ↗' : action))
 					]
 				}, m.id);
 			};
-			return el('section', { className: 'dshOrchBoard', 'aria-label': t('orchBoard') },
+			const view=layout==='list'?'list':'cards';
+			const nextView=view==='list'?'cards':'list', switchLabel=t(view==='list'?'orchCardsView':'orchRowsView');
+			return el('section', { ref:root,className: 'dshOrchBoard', 'aria-label': t('orchBoard'),'data-layout':view },
 				el('div', { className: 'dshOrchBoardHead' }, fill(t('orchTeamCount'), { n: members.length }),
-					stale && el('span', { role: 'status' }, t('orchCardOffline')),
+					stale ? el('span', { role: 'status' }, t('orchCardOffline')) : workSummary({members, stale}, t),
+					!manage && el('button',{type:'button',className:'dshOrchLayoutToggle',title:switchLabel,'aria-label':switchLabel,onClick:()=>switchView(nextView)},
+						el('svg',{width:16,height:16,viewBox:'0 0 20 20',fill:'none',stroke:'currentColor',strokeWidth:1.5,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},
+							el('path',{d:nextView==='list'?'M3 5h1m3 0h10M3 10h1m3 0h10M3 15h1m3 0h10':'M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h5v5h-5z'}))),
 					state.enabled && el('button',{type:'button',className:'dshOrchButton dshOrchManageToggle','aria-pressed':manage,onClick:()=>setManage(v=>!v)},t(manage?'orchOverview':'orchManage'))),
-				manage && state.enabled ? el('div',{className:'dshOrchSettingsPage'},react_jsx_runtime.jsx(BoardSettings,{store,state,t,sessionId,modelDirectories})) : el('div', { className: 'dshOrchBoardGrid' }, members.map(card)),
+				manage && state.enabled ? el('div',{className:'dshOrchSettingsPage'},react_jsx_runtime.jsx(BoardSettings,{store,state,t,sessionId,modelDirectories,openChat})) : el('div', { className: 'dshOrchBoardGrid' },
+					view==='list' && el('div',{className:'dshOrchListLabels'},el('span',null,t('orchMemberModel')),el('span',null,t('orchTaskTags')),el('span',null,t('orchStatusUpdated'))),members.map(card)),
 				!manage && Number.isSafeInteger(version) && react_jsx_runtime.jsx(Timeline,{board,members,version,t}));
 		}
-		function TeamRoster({ t, state, store, groups, wide }) {
+		function seatIcon(name) {
+			const paths = {
+				planner:'M12 2 22 8 12 14 2 8Z M2 12l10 6 10-6 M2 16l10 6 10-6',
+				executor:'M14 20v-2a6 5 0 0 0-12 0v2M12 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 4q6 3 0 7M18 14q4 1 4 6',
+				settings:'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+				chat:'M4 4h16v13H9l-5 4zM8 9h8M8 13h5', edit:'M4 16 16 4l4 4L8 20H4zM14 6l4 4', down:'m6 9 6 6 6-6',
+				remove:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7', search:'M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0m-2 6 5 5',
+			};
+			return el('svg',{width:16,height:16,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor',strokeWidth:1.7,strokeLinecap:'round',strokeLinejoin:'round','aria-hidden':true},el('path',{d:paths[name]}));
+		}
+		function TeamRoster({ t, state, store, groups, wide, openChat, quick = false }) {
+			const [manage,setManage] = react.useState(false), [detail,setDetail] = react.useState(null);
+			const table = !!wide || manage || !quick;
 			const [editing, edit] = react.useState(null), [error, fail] = react.useState(null);
 			const [pending, pendingSet] = react.useState(false), active = react.useRef(false);
-			const members = state.executors, team = wide || showTeam(members), disabled = pending || state.saving || state.error;
+			const members = state.executors, team = wide || quick || showTeam(members), disabled = pending || state.saving || state.error;
 			const models = state.models.filter(m => !m.external && m.roles.includes('executor'));
 			react.useEffect(() => store.board?.subscribe(() => {}), [store]);
 			function choose(action, member) {
@@ -1740,27 +1849,51 @@ window.__ModuleLoader__.load({
 				member, action: editing.action, onSave: save, cancel: () => choose(null), disabled, t, models, groups, controls: state.controls.executor,
 				primary: members.find(m => m.id === 'main')?.selection ?? state.executor
 			}, `${editing.id}:${editing.action}`);
-			const action = (member, kind, label) => el('button', { type: 'button', className: 'dshOrchTeamAction', disabled,
-				'aria-label': `${t(label)} · ${member.name}`, onClick: () => kind === 'stop' ? save(teamPayload(kind, member)) : choose(kind, member) }, t(label));
+			const action = (member, kind, label, content, title) => el('button', { type: 'button', className: 'dshOrchTeamAction', disabled,
+				'data-action':kind, title:title || t(label), 'aria-label': `${t(label)} · ${member.name}`,
+				onClick: () => kind === 'stop' ? save(teamPayload(kind, member)) : choose(kind, member) }, content ?? t(label));
+			const add = members.length < 12 && editing?.action !== 'add' && el('button', { type:'button', disabled,
+				className:'dshOrchSeatRow dshOrchAddMember', onClick:()=>choose('add') }, `＋ ${t('orchTeamAdd')}`);
 			const rows = team && members.map(
 				m => {
 					const model = models.find(item => item.id === m.selection)?.name ?? m.model;
 					const used = m.usage && (m.usage.uncachedInput ?? 0) + (m.usage.cacheRead ?? 0) + (m.usage.cacheWrite ?? 0) + (m.usage.output ?? 0);
-					return react_jsx_runtime.jsxs('div', { className: 'dshOrchMember', children: [
-						el('details', null,
-							el('summary', { title: t('orchManage') }, el('strong', null, m.name), ' · ', [m.id === 'main' && t('orchTeamMain'), model, m.options?.reasoningEffort, used > 0 && `${cardNumber.format(used)} tok`].filter(Boolean).join(' · ')),
-							m.duty && el('div', { className: 'dshOrchSeatNote' }, m.duty),
-							el('div', { className: 'dshOrchMemberActions' }, action(m, 'select', 'orchTeamModel'), action(m, 'rename', 'orchTeamRename'),
-								m.busy && m.childId && action(m, 'stop', 'orchChatStop'), !m.busy && m.id !== 'main' && action(m, 'remove', 'orchTeamRemove')),
-							editor(m))
+					const title = [model,m.options?.reasoningEffort].filter(Boolean).join(' · ');
+					const chat = m.childId ? fill(t('orchTeamOpen'), {name:m.name}) : t('orchNoChat');
+					const expanded = detail === m.id;
+					return react_jsx_runtime.jsxs('div', { className:'dshOrchMember', 'data-detail':expanded, children: [
+						el('div',{className:'dshOrchSeatRecord'},
+							el('button',{type:'button',className:'dshOrchMemberName', 'aria-expanded':expanded, onClick:()=>setDetail(expanded?null:m.id)},
+								executorAvatar(m.name), el('strong',null,m.name), m.id==='main' && el('small',null,t(table?'orchTeamMain':'orchSeatPrimary'))),
+							action(m,'select','orchTeamModel',el('span',{className:'dshOrchMemberModel'}, el('span',null,table ? shortModel(model || t('orchChooseExecutor')) : shortModel(model || t('orchChooseExecutor')).replace(/^DeepSeek V[\d.]+ |^Gemini [\d.]+ /i,'')),seatIcon('down')),title),
+							table && el('span',{className:'dshOrchMemberTotal'},used>0?`${cardNumber.format(used)} tok`:'—'),
+							el('div',{className:'dshOrchMemberTools'},
+								m.busy && m.childId && action(m,'stop','orchChatStop'),
+								openChat && el('button',{type:'button',className:'dshOrchTeamAction','data-action':'chat',disabled:!m.childId||pending,title:chat,'aria-label':chat,
+									onClick:()=>openChat(m.childId,m.name)},seatIcon('chat'), table && el('span',null,t('orchSeatChat'))),
+								table && action(m,'rename','orchTeamRename',seatIcon('edit')),
+								table && !m.busy && m.id!=='main' && action(m,'remove','orchTeamRemove',seatIcon('remove')))),
+						(m.busy || m.unread) && el('span',{className:'dshOrchSeatNote'},t(m.busy?'orchActRunning':'orchUnread')),
+						expanded && el('div',{className:'dshOrchSeatNote'},title, m.duty && el('div',null,m.duty)),
+						editor(m)
 					] }, m.id);
 				});
-			return el('div', { className: 'dshOrchSeatGroup dshOrchTeam' },
-				wide ? rows : team && el('details', { className: 'dshOrchRoster' },
-					el('summary', null, t('orchManage'), ' · ', fill(t('orchTeamCount'), { n: members.length })), rows),
-				members.length < 12 && editing?.action !== 'add' && el('button', { type: 'button', disabled,
-					className: 'dshOrchSeatRow', onClick: () => choose('add') }, `＋ ${t('orchTeamAdd')}`),
-				editor(), error && el('div', { className: 'dshOrchSeatError', role: 'alert' }, error));
+			return el('div', { className: 'dshOrchSeatGroup dshOrchTeam', 'data-table':table },
+				quick && el('div',{className:'dshOrchSeatHeading'},el('strong',null,t(manage?'orchSeatManage':'orchSeatMembers')),el('small',null,members.length),
+					el('button',{type:'button',className:'dshOrchTeamAction',onClick:()=>setManage(v=>!v)},t(manage?'orchSeatBack':'orchSeatManage'),manage?' ←':' ↗')),
+				wide && add,
+				wide && editor(),
+				!team && members.filter(m => m.busy || m.unread).map(m => react_jsx_runtime.jsxs('div', {
+					className: 'dshOrchWorkRow', children: [
+						el('span', null, m.name, ' · ', t(m.busy ? 'orchActRunning' : 'orchUnread')),
+						m.busy && m.childId && action(m, 'stop', 'orchChatStop')
+					]
+				}, m.id)),
+				team && el('div',{className:'dshOrchMemberGrid'},
+					wide && el('div',{className:'dshOrchSeatRecord dshOrchSeatColumns'},...['orchSeatMembers','orchSeatModel','orchSeatUsage','orchSeatActions'].map(k=>el('span',null,t(k)))),rows),
+				!wide && add, !wide && editor(),
+				wide && el('div',{className:'dshOrchSeatNote'},t('orchSwitchHint')),
+				error && el('div', { className: 'dshOrchSeatError', role: 'alert' }, error));
 		}
 		//#endregion
 		//#region src/client/orch-model-capsule.jsx
@@ -1774,6 +1907,7 @@ window.__ModuleLoader__.load({
 			const native = (0, react.useMemo)(() => bindModelDirectory(directory), [directory]);
 			const directoryState = (0, react.useSyncExternalStore)(native.subscribe, native.getSnapshot, native.getServerSnapshot);
 			const [open, setOpen] = (0, react.useState)(false);
+			const [allModels, setAllModels] = react.useState(false);
 			const [expanded, setExpanded] = (0, react.useState)(null);
 			const [query, setQuery] = (0, react.useState)("");
 			const [saveError, setSaveError] = (0, react.useState)(null);
@@ -1800,14 +1934,26 @@ window.__ModuleLoader__.load({
 				const onDown = (e) => {
 					if (rootRef.current && !rootRef.current.contains(e.target)) setOpen(false);
 				};
+				const fit = () => {
+					const root = rootRef.current;
+					if (!root) return;
+					const {top,right} = root.getBoundingClientRect();
+					root.style.setProperty('--orch-seat-space', Math.max(96,top-18)+'px');
+					root.style.setProperty('--orch-seat-adjust', Math.min(Math.max(0, Math.min(open==='executor'?384:338,window.innerWidth-24)+12-right),Math.max(0,window.innerWidth-right-12))+'px');
+				};
+				fit(); window.addEventListener('resize',fit);
 				const onKey = (e) => {
-					if (e.key === "Escape") setOpen(false);
+					if (e.key === "Escape") {
+						rootRef.current?.querySelector('.dshOrchSeatTrigger[data-active]')?.focus();
+						setOpen(false);
+					}
 				};
 				document.addEventListener("pointerdown", onDown);
 				document.addEventListener("keydown", onKey);
 				return () => {
 					document.removeEventListener("pointerdown", onDown);
 					document.removeEventListener("keydown", onKey);
+					window.removeEventListener('resize',fit);
 				};
 			}, [visible, open]);
 			if (!visible) return null;
@@ -1899,6 +2045,17 @@ window.__ModuleLoader__.load({
 			};
 			const errorMessage = saveError || (state.error ? tr("orchReadFailed") : null);
 			const team = ready && showTeam(state.executors);
+			const settings = ready && open === 'settings';
+			const roster = ready && open === 'executor';
+			const roleRows = children => roster && team ? el('details',{className:'dshOrchPrimarySettings'},
+				el('summary',{title:tr('orchSwitchHint')},tr('orchTeamMain'),' · ',tr('orchSeatModel'),seatIcon('down')),children) : children;
+			const trigger = (id, title, caption) => react_jsx_runtime.jsxs('button', {
+				type:'button', className:'dshOrchSeatTrigger', 'data-menu':id, title, 'aria-label':title,
+				'aria-expanded':open===id, 'data-active':open===id?'':undefined,
+				onClick:()=>{ setOpen(v=>v===id?false:id); setExpanded(null); setQuery(''); setAllModels(false); setSaveError(null); },
+				children:[seatIcon(id),id==='executor' && store.board && react_jsx_runtime.jsx(WorkBadge,{board:store.board,t:tr},sessionId),
+					caption && el('span',{className:'dshOrchSeatText'},caption),caption && el('span',{className:'dshOrchSeatChevron'},seatIcon('down'))]
+			},id);
 			const goToChat = (childId, identity) => {
 				setOpen(false);
 				rootRef.current?.querySelector('.dshOrchSeatTrigger')?.focus();
@@ -1907,39 +2064,28 @@ window.__ModuleLoader__.load({
 			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 				className: "dshOrchModeSeat",
 				ref: rootRef,
-				children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
-					type: "button",
-					className: "dshOrchSeatTrigger",
-					"aria-expanded": open,
-					"data-active": open ? "" : void 0,
-					onClick: () => {
-						setOpen((v) => !v);
-						setExpanded(null);
-						setQuery("");
-						setSaveError(null);
-					},
-					children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-						className: "dshOrchSeatText",
-						children: label
-					}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
-						className: "dshOrchSeatChevron",
-						"aria-hidden": "true",
-						children: "▾"
-					})]
-				}), open && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-					className: "dshOrchSeatPopover",
-					role: "menu",
+				children: [trigger('planner',tr('orchPlannerLabel')+' · '+label,shortModel(planner?.label)||tr('orchPlanner')),
+					trigger('executor',tr('orchSeatMembers')+' · '+label,tr('orchSeatMembers')+' '+(state.executors?.length??0)),
+					trigger('settings',tr('orchSeatSettings')), open && react_jsx_runtime.jsxs('div', {
+					className:'dshOrchSeatPopover', 'data-menu':open, role:'group',
+					'aria-label':tr(settings?'orchSeatSettings':roster?'orchSeatMembers':'orchPlannerLabel'),
 					children: [
-						team && react_jsx_runtime.jsx(TeamRoster, { t: tr, state, store, groups: directoryState?.groups, openChat: goToChat }, sessionId),
-						rows.map((row) => {
-							const isOpen = expanded === row.id;
+						(settings || open==='planner') && el('div',{className:'dshOrchSeatHeading',title:tr('orchSwitchHint')},
+							el('strong',null,tr(settings?'orchSeatSettings':'orchPlannerLabel')),el('small',null,tr(settings?'orchSeatSession':'orchSeatNext'))),
+						roster && react_jsx_runtime.jsx(TeamRoster, { t: tr, state, store, groups: directoryState?.groups, quick:true, openChat:openChat && goToChat }, sessionId),
+						roleRows(rows.filter(row=>row.id.startsWith(open+'-')).map((row) => {
+							const primary = row.id==='planner-model';
+							const isOpen = expanded === row.id || (primary && !expanded);
 							const q = query.trim().toLowerCase();
-							const items = isOpen && q ? row.items.filter((it) => `${it.label} ${it.detail ?? ""} ${it.id}`.toLowerCase().includes(q)) : row.items;
+							const matches = isOpen && q ? row.items.filter((it) => `${it.label} ${it.providerName??''} ${it.detail ?? ''} ${it.id}`.toLowerCase().includes(q)) : row.items;
+							const current = primary && matches.find(it=>it.id===row.selected);
+							const others = current ? matches.filter(it=>it!==current) : matches;
+							const more = primary && !allModels && !q && others.length>5;
+							const items = [...(current?[current]:[]), ...(more?others.slice(0,5):others)];
 							return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 								className: "dshOrchSeatGroup",
-								children: [/* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
-									type: "button",
-									className: "dshOrchSeatRow",
+								children: [!(primary && isOpen) && react_jsx_runtime.jsxs('button', {
+									type: 'button', className:'dshOrchSeatRow',
 									disabled: row.disabled,
 									"aria-expanded": isOpen,
 									"data-active": isOpen ? "" : void 0,
@@ -1964,13 +2110,13 @@ window.__ModuleLoader__.load({
 									]
 								}), isOpen && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
 									className: "dshOrchSeatOptions",
-									children: [row.searchable && row.items.length > 6 && /* @__PURE__ */ (0, react_jsx_runtime.jsx)("input", {
-										className: "dshOrchSeatSearch",
-										type: "search",
-										value: query,
-										onChange: (e) => setQuery(e.target.value),
-										placeholder: tr("modelSearch")
-									}), items.map((item) => /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("button", {
+									'data-primary':primary,
+									children: [row.id.endsWith('-model') && el('label',{className:'dshOrchSearchBox'},seatIcon('search'),react_jsx_runtime.jsx('input', {
+										className:'dshOrchSeatSearch', type:'search', value:query, 'aria-label':tr('modelSearch'),
+										onChange:e=>setQuery(e.target.value), placeholder:tr('modelSearch')
+									})), items.map((item) => react_jsx_runtime.jsxs('button', {
+										'data-section':primary && !q ? (item===current?tr('orchSeatCurrent'):item===others[0]?tr('orchSeatOthers'):undefined):undefined,
+										title:[item.label,item.providerName].filter(Boolean).join(' · '),
 										type: "button",
 										className: "dshOrchSeatOption",
 										"data-selected": item.id === row.selected ? "" : void 0,
@@ -1983,20 +2129,18 @@ window.__ModuleLoader__.load({
 											className: "dshOrchSeatOptionMeta",
 											children: item.detail
 										})]
-									}, item.id))]
+									}, item.id)), more && el('button',{type:'button',className:'dshOrchSeatRow dshOrchAllModels',onClick:()=>setAllModels(true)},tr('orchSeatAll'),' ›')]
 								})]
 							}, row.id);
-						}),
-						ready && !team && state.childId && openChat && el('button', {
-							type: 'button', role: 'menuitem', className: 'dshOrchSeatRow',
-							onClick: () => goToChat(state.childId)
-						}, tr('orchChatOpen'), el('span', { 'aria-hidden': true }, '↗')),
-						ready && !team && state.executors?.length > 0 && react_jsx_runtime.jsx(TeamRoster, { t: tr, state, store, groups: directoryState?.groups, openChat: goToChat }, sessionId),
-						ready && (0, react_jsx_runtime.jsx)("div", {
+						})),
+						roster && state.childId && !state.executors.some(m=>m.childId===state.childId) && openChat && el('button', {
+							type:'button', className:'dshOrchSeatRow', onClick:()=>goToChat(state.childId)
+						}, tr('orchChatOpen'),' ↗'),
+						roster && (!team || state.executorSwitch) && (0, react_jsx_runtime.jsx)("div", {
 							className: "dshOrchSeatConfirm", role: "status",
 							children: tr(state.executorSwitch === "step" ? "orchSwitchStep" : state.executorSwitch === "delegation" ? "orchSwitchLater" : "orchSwitchHint")
 						}),
-						ready && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchPoolEditor, {
+						settings && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchPoolEditor, {
 							role: "planner",
 							state,
 							availableItems: plannerPoolItems,
@@ -2011,7 +2155,7 @@ window.__ModuleLoader__.load({
 							onReset: resetPool,
 							t: tr
 						}),
-						ready && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchPoolEditor, {
+						settings && /* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchPoolEditor, {
 							role: "executor",
 							state,
 							availableItems: executorPoolItems,
@@ -2026,10 +2170,9 @@ window.__ModuleLoader__.load({
 							onReset: resetPool,
 							t: tr
 						}),
-						ready && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-							className: "dshOrchSeatGroup",
-							role: "group",
-							"aria-label": tr("orchPolicyTitle"),
+						settings && react_jsx_runtime.jsxs('div', {
+							className:'dshOrchSeatGroup dshOrchSeatPolicy', role:'group',
+							'aria-label':tr('orchPolicyTitle'),
 							title: tr("orchPolicyHint"),
 							children: [
 								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
@@ -2060,15 +2203,10 @@ window.__ModuleLoader__.load({
 								})
 							]
 						}),
-						ready && /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("div", {
-							className: "dshOrchSeatGroup",
-							role: "group",
-							"aria-label": tr("orchUsageTitle"),
+						settings && react_jsx_runtime.jsxs('details', {
+							className:'dshOrchSeatStats', 'aria-label':tr('orchUsageTitle'),
 							children: [
-								/* @__PURE__ */ (0, react_jsx_runtime.jsx)("div", {
-									className: "dshOrchSeatGroupLabel",
-									children: tr("orchUsageTitle")
-								}),
+								el('summary',null,tr('orchSeatStats'),el('span',null,cardNumber.format(rawTotalOf(state.usage?.planner)+rawTotalOf(state.usage?.executor))+' tok'),seatIcon('down')),
 								/* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchTokenChart, {
 									series: state.usageSeries,
 									plannerTotal: rawTotalOf(state.usage?.planner),
@@ -2393,7 +2531,7 @@ window.__ModuleLoader__.load({
 		const cardNumber = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });
 		const duration = ms => ms < 60000 ? `${(Math.max(ms, 0) / 1000).toFixed(1)}s` : `${Math.floor(ms/60000)}m ${Math.floor(ms/1000)%60}s`;
 		const el = (type, props, ...children) => react_jsx_runtime.jsxs(type, { ...props, children });
-		function ActionRow({ row, t, store, callId, now, done }) {
+		function ActionRow({ row, t, store, callId, now, done, lastFailure }) {
 			const [archive, setArchive] = react.useState(null);
 			const request = react.useRef(null);
 			react.useEffect(() => () => request.current?.abort(), []);
@@ -2417,7 +2555,7 @@ window.__ModuleLoader__.load({
 				el('span', { className: 'dshOrchStepStatus', 'data-status': phase }, status),
 				el('span', { className: 'dshOrchStepName', title: name }, name),
 				row.started && el('span', { className: 'dshOrchStepRef' }, duration((phase === 'started' ? now : row.at) - row.started)));
-			return el(hasDetail ? 'details' : 'div', { className: 'dshOrchStep' }, line,
+			return el(hasDetail ? 'details' : 'div', { className: 'dshOrchStep', 'data-last-failure': lastFailure || undefined }, line,
 				row.input && el('pre', null, row.input), output && el('pre', null, output),
 				row.seq && row.ref && archive?.next !== null && el('button', { type: 'button', className: 'dshOrchRead', onClick: load, disabled: !!archive?.busy },
 					archive?.error ? t('orchCardRetry') : archive?.busy ? '…' : archive?.next ? t('orchCardMore') : `${t('orchCardArchive')} · ${row.ref}`));
@@ -2429,6 +2567,16 @@ window.__ModuleLoader__.load({
 			const open = opened?.mode === mode ? opened.value : failed;
 			const shown = open ? rows : running ? rows.filter(row => row.kind === 'action').slice(-3) : [];
 			return { failed, mode, open, shown };
+		}
+		function cardExcerpt(reply) {
+			if (!text(reply)) return '';
+			// A literal excerpt, not a generated summary. Do not split surrogate pairs.
+			const first = reply.trimStart().split(/\r?\n[ \t]*\r?\n/, 1)[0];
+			const chars = Array.from(first);
+			return chars.length > 220 ? chars.slice(0, 220).join('') + '…' : first;
+		}
+		function cardTab(mode, opened, lastFailure) {
+			return (opened?.mode === mode && opened.tab) || (mode === 'live' || lastFailure ? 'steps' : 'delivery');
 		}
 		function OrchWorkCard({ t, store, callId, data, openChat }) {
 			const result = data.value;
@@ -2442,22 +2590,33 @@ window.__ModuleLoader__.load({
 			const running = live && !finish && !log.interrupted;
 			const status = finish?.status ?? (log.interrupted && live ? 'aborted' : result?.status);
 			const { failed, mode, open, shown } = cardView(rows, running, status, opened);
+			const lastFailure = failed && rows.findLast(row => row.phase === 'failed');
+			const selected = cardTab(mode, opened, lastFailure);
+			const full = opened?.mode === mode && !!opened.full;
 			const body = react.useRef(null), following = react.useRef(true);
+			const showSteps = open ? selected === 'steps' : running;
+			const choose = tab => setOpened({ mode, value: true, tab, full });
 			react.useEffect(() => {
 				if (!running) return;
 				const timer = setInterval(() => setNow(Date.now()), 1000);
 				return () => clearInterval(timer);
 			}, [running]);
 			react.useEffect(() => {
-				if (running && open && following.current && body.current && !body.current.querySelector("details[open]")) body.current.scrollTop = body.current.scrollHeight;
-			}, [log.events, running, open]);
-			const title = running ? t('orchActRunning') : Object.hasOwn(STATUS, status) ? t(STATUS[status]) : status;
-			const executorName = finish?.executorName ?? log.events.find(e => e.kind === 'start')?.executorName;
+				if (!open || !showSteps || !body.current || !following.current || body.current.querySelector('details[open]')) return;
+				const box = body.current;
+				if (running) box.scrollTop = box.scrollHeight;
+				else if (lastFailure) {
+					const step = box.querySelector('.dshOrchStep[data-last-failure]');
+					if (step) box.scrollTop += step.getBoundingClientRect().top - box.getBoundingClientRect().top - 8;
+				}
+			}, [log.events, running, open, showSteps, lastFailure]);
+			const title = running ? t('orchActRunning') : log.interrupted && live ? t('orchInterrupted') : Object.hasOwn(STATUS, status) ? t(STATUS[status]) : status;
+			const executorName = finish?.executorName || log.events.find(e => e.kind === 'start')?.executorName || data.executor;
 			const identity = executorName && executorName !== '默认' ? executorName : undefined;
 			const modelLabel = finish?.model || model || result?.model || t('orchExecutor');
-			const callCount = finish?.calls ?? result?.toolCalls ?? calls;
+			const count = Math.max(calls || rows.filter(row => row.kind === 'action').length, finish?.calls ?? result?.toolCalls ?? 0);
 			const from = finish?.start ?? start;
-			const stats = [fill(t('orchCardCalls'), { n: Math.max(calls, callCount) }),
+			const stats = [fill(t('orchCardCalls'), { n: count }),
 				meter?.tokens && `${cardNumber.format(meter.tokens)} tok`,
 				meter?.contextTokens && fill(t('orchCardContext'), { used: (meter.contextEstimated ? '≈' : '') + cardNumber.format(meter.contextTokens), window: meter.contextWindow ? cardNumber.format(meter.contextWindow) : '—' }),
 				meter?.usageCalls > 0 && fill(t('orchCardCache'), { n: cacheCoverage(
@@ -2465,31 +2624,66 @@ window.__ModuleLoader__.load({
 					meter.cacheSamples, meter.usageCalls, t) })].filter(Boolean);
 			const reply = !running && (result?.status === 'running' ? finish?.text : result?.text || finish?.text);
 			const refs = [...new Set([result?.evidence, ...(Array.isArray(result?.refs) ? result.refs : []), result?.refsRange].filter(Boolean))];
-			const lastFailure = failed && rows.findLast(row => row.phase === 'failed');
 			const warning = failed && (lastFailure?.output || reply || title);
-			const textBlock = (title, text) => text && el('section', { className: 'dshOrchTextBody' }, el('strong', null, title), react_jsx_runtime.jsx(OrchMarkdown, { text }));
+			const excerpt = open && !running ? cardExcerpt(reply) : '';
+			const reports = Array.isArray(result?.reports) ? result.reports : [];
+			const expandable = !!excerpt && (excerpt !== reply.trimStart() || reports.length > 0);
+			const tabs = ['delivery', 'steps', 'request'];
+			const labels = [t('orchCardDelivery'), t('orchExchangeProcess'), t('orchCardRequest')];
+			const tabKey = (event, i) => {
+				const next = { ArrowLeft: (i + 2) % 3, ArrowRight: (i + 1) % 3, Home: 0, End: 2 }[event.key];
+				if (!Number.isInteger(next)) return;
+				event.preventDefault();
+				event.currentTarget.parentElement.children[next].focus();
+				choose(tabs[next]);
+			};
+			const textBlock = value => text(value) && el('section', { className: 'dshOrchTextBody' }, react_jsx_runtime.jsx(OrchMarkdown, { text: value }));
+			const label = identity || t('orchExecutor');
+			const elapsed = from && (running || finish) ? duration((finish?.at ?? now) - from) : '';
+			const viewStatus = running ? 'running' : status === 'aborted' ? 'aborted' : failed ? 'failed' : status;
 			return el('section', { className: 'dshOrchCard', 'aria-label': t('orchExchangeTitle') },
 				el('div', { className: 'dshOrchCardTop' },
 					el('button', { type: 'button', className: 'dshOrchHead', 'aria-expanded': open,
 						onClick: () => { following.current = true; setOpened({ mode, value: !open }); } },
-						el('span', { className: 'dshOrchStepStatus', 'data-status': failed ? 'failed' : status }, title),
-						el('strong', { className: 'dshOrchStepName' }, identity ? `${identity} · ${modelLabel}` : modelLabel),
-						!running && stats[0], from && (running || finish) && duration((finish?.at ?? now) - from), open ? '▾' : '▸'),
+						executorAvatar(label),
+						el('span', { className: 'dshOrchCardMain' },
+							el('span', { className: 'dshOrchCardWho' }, el('strong', { title: label }, label),
+								modelLabel !== label && el('span', { title: modelLabel }, shortModel(modelLabel))),
+							text(data.task) && el('span', { className: 'dshOrchCardTask', title: data.task }, data.task)),
+						el('span', { className: 'dshOrchCardInfo' },
+							el('span', { className: 'dshOrchStepStatus', 'data-status': viewStatus }, title),
+							el('span', null, [stats[0], elapsed].filter(Boolean).join(' · '))),
+						el('span', { className: 'dshOrchCardArrow', 'aria-hidden': true })),
 					log.childId && openChat && el('button', { type: 'button', className: 'dshOrchRead dshOrchChatOpen',
 						'aria-label': t('orchChatOpen'), title: t('orchChatOpen'),
-						onClick: () => openChat(log.childId, identity) }, '↗')),
+						onClick: () => openChat(log.childId, identity) },seatIcon('chat'),el('span',null,t('orchDmLabel')))),
 				warning && el('div', { className: 'dshOrchWarning' }, warning.slice(0, 360)),
-				(open || running) && el('div', { className: 'dshOrchScroll', ref: body, onScroll: e => {
-					const s = e.currentTarget;
-					following.current = s.scrollHeight - s.clientHeight - s.scrollTop < 24;
-				} },
-					open && textBlock(t('orchExchangeBrief'), data.instruction),
-					shown.length > 0 && el('div', { className: 'dshOrchSteps', 'aria-label': t('orchExchangeProcess') }, shown.map(row => row.kind === 'compacted'
+				open && el('div', { className: 'dshOrchCardTabs', role: 'tablist', 'aria-label': t('orchExchangeTitle') },
+					tabs.map((tab, i) => react_jsx_runtime.jsxs('button', {
+						type: 'button', role: 'tab', 'aria-selected': selected === tab, tabIndex: selected === tab ? 0 : -1,
+						onClick: () => choose(tab), onKeyDown: e => tabKey(e, i),
+						children: [labels[i], tab === 'steps' && el('span', null, count)]
+					}, tab))),
+				// Keep live details and loaded archive pages mounted across tab switches.
+				(open || running) && el('div', { className: 'dshOrchScroll', hidden: !showSteps, ref: body,
+					role: open ? 'tabpanel' : undefined, 'aria-label': labels[1], tabIndex: 0, onScroll: e => {
+						const s = e.currentTarget;
+						if (showSteps) following.current = s.scrollHeight - s.clientHeight - s.scrollTop < 24;
+					} },
+					shown.length > 0 ? el('div', { className: 'dshOrchSteps', 'aria-label': t('orchExchangeProcess') }, shown.map(row => row.kind === 'compacted'
 						? react_jsx_runtime.jsx('div', { className: 'dshOrchMeasure', children: fill(t('orchActCompacted'), { n: row.messages }) + (row.before && row.after ? ` · ${cardNumber.format(row.before)} → ${cardNumber.format(row.after)}` : '') }, row.seq)
-						: react_jsx_runtime.jsx(ActionRow, { row, store, callId, t, now, done: !running }, 'a:' + row.callId))),
-					open && Array.isArray(result?.reports) && result.reports.map((item, i) => react_jsx_runtime.jsx(OrchMarkdown, { text: [item.summary, item.question].filter(Boolean).join('\n') }, i)),
-					open && textBlock(t('orchExchangeReply'), reply),
-					open && refs.length > 0 && el('small', null, fill(t('orchExchangeRefs'), { refs: refs.join(' · ') }))),
+						: react_jsx_runtime.jsx(ActionRow, { row, store, callId, t, now, done: !running, lastFailure: row === lastFailure }, 'a:' + row.callId)))
+						: open && el('small', null, running ? t('orchExchangeRunning') : t('orchCardNoSteps'))),
+				open && selected === 'request' && el('div', { className: 'dshOrchScroll', role: 'tabpanel', 'aria-label': labels[2], tabIndex: 0 },
+					textBlock(data.instruction) || t('orchExchangeEmpty')),
+				open && selected === 'delivery' && el('div', { className: 'dshOrchScroll', role: 'tabpanel', 'aria-label': labels[0], tabIndex: 0 },
+					(full || !expandable) && reports.map((item, i) => react_jsx_runtime.jsx(OrchMarkdown, { text: [item.summary, item.question].filter(Boolean).join('\n') }, i)),
+					textBlock(full || !expandable ? reply : excerpt),
+					!excerpt && !reports.length && el('small', null, running ? t('orchCardAwaiting') : t('orchExchangeEmpty')),
+					refs.length > 0 && el('small', null, fill(t('orchExchangeRefs'), { refs: refs.join(' · ') }))),
+				open && selected === 'delivery' && expandable && el('button', { type: 'button', className: 'dshOrchRead dshOrchCardMore', 'aria-expanded': full,
+					onClick: () => setOpened({ mode, value: true, tab: selected, full: !full }) },
+					full ? t('orchCardLess') : t('orchCardFull'), el('span', { className: 'dshOrchCardArrow', 'aria-hidden': true })),
 				(open || running) && el('div', { className: 'dshOrchMeasure' }, stats.join(' · '), log.error && ` · ${t('orchCardOffline')}`));
 		}
 		//#endregion
@@ -2520,6 +2714,10 @@ window.__ModuleLoader__.load({
 				const access = mode === "consult" || mode === "propose" || requested === "read-only" ? "read-only" : ["step", "autonomous"].includes(mode) && (!requested || requested === "workspace") ? "workspace" : "";
 				return {
 					instruction: read("instruction") || read("message"),
+					// The call's public title is immutable. Never substitute live board data,
+					// the dispatch receipt's task ID, or the first line of the instruction.
+					task: /^[^<>\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]{1,48}$/u.test(read('task')) ? read('task').trim() : '',
+					executor: read('executor').trim(),
 					mode,
 					access
 				};
@@ -2595,9 +2793,36 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 		//#region src/client/executor-chat.js
-		// A modal owned by this plugin keeps the planner mounted even when the
-		// originating card scrolls out of view. Never resume a child as a root or
-		// send via the generic subagent composer: only Orch owns its tool policy.
+		// Keep native parent navigation and addressed history. Orch one-shot children
+		// are not part of the generic spawn catalog; use our verified roster for siblings.
+		function ExecutorLineage({child,board,openChat,t}) {
+			if (!child || !board) return null;
+			return react_jsx_runtime.jsx(ExecutorSiblings,{child,board,openChat,t},child);
+		}
+		function ExecutorSiblings({child,board,openChat,t}) {
+			const {members}=react.useSyncExternalStore(board.subscribe,board.getSnapshot,board.getSnapshot);
+			const current=members?.find(m=>m.childId===child);
+			const [position,setPosition]=react.useState(null), root=react.useRef(null), trigger=react.useRef(null);
+			react.useEffect(()=>{
+				if (!position) return;
+				const close=()=>setPosition(null);
+				const outside=e=>{if(!root.current?.contains(e.target))close()};
+				const escape=e=>{if(e.key==='Escape'){close();trigger.current?.focus()}};
+				document.addEventListener('pointerdown',outside);document.addEventListener('keydown',escape);window.addEventListener('resize',close);
+				return ()=>{document.removeEventListener('pointerdown',outside);document.removeEventListener('keydown',escape);window.removeEventListener('resize',close)};
+			},[position]);
+			if (!current) return null;
+			const toggle=()=>{
+				const rect=trigger.current.getBoundingClientRect();
+				setPosition(position?null:{left:Math.max(8,Math.min(rect.left,window.innerWidth-312)),top:rect.bottom+5,maxHeight:Math.max(80,window.innerHeight-rect.bottom-20)});
+			};
+			return el('div',{className:'dshOrchLineage',ref:root,onBlur:e=>{if(!e.currentTarget.contains(e.relatedTarget))setPosition(null)}},
+				el('button',{type:'button',ref:trigger,'aria-expanded':!!position,title:current.name,onClick:toggle},el('strong',null,current.name),seatIcon('down')),
+				position && el('div',{className:'dshOrchSiblings',popover:'manual',ref:node=>{if(node?.isConnected && !node.matches(':popover-open'))node.showPopover()},style:position,role:'group','aria-label':t('orchSeatMembers') },
+					members.map(m=>react_jsx_runtime.jsxs('button',{type:'button',disabled:!m.childId,'aria-current':m.childId===child?'page':undefined,
+						onClick:()=>{setPosition(null);if(m.childId!==child)openChat(m.childId,m.name)},children:[executorAvatar(m.name),el('strong',null,m.name),
+						el('span',null,m.childId===child?'✓':!m.childId?t('orchNoChat'):m.busy?t('orchActRunning'):'')]},m.id))));
+		}
 		function chatEnter(e) {
 			return e.key === 'Enter' && !e.shiftKey && !e.nativeEvent?.isComposing && e.keyCode !== 229;
 		}
@@ -2662,37 +2887,57 @@ window.__ModuleLoader__.load({
 				catch(e){fail(e.message)}finally{locked.current=false;setPending(false)}
 			}
 			return el('div',{className:'dshOrchDirect'},
+				state?.archived && el('button',{type:'button',onClick:back},'← '+t('orchChatBack')),
 				(error || state?.error) && el('div',{role:'alert'},error || state.error),
-				state && !state.archived && react_jsx_runtime.jsx('textarea',{rows:2,placeholder:t('orchChatInput'),'aria-label':t('orchChatInput'),value:draft,maxLength:64000,disabled:pending,onChange:e=>write(e.target.value),onKeyDown:e=>{if(chatEnter(e) && !state.busy){e.preventDefault();void act()}}}),
-				el('div',{className:'dshOrchDirectActions'},el('button',{type:'button',onClick:back},'← '+t('orchChatBack')),el('span',null,state?.name),
-				state && !state.archived && el('button',{type:'button',className:'dshOrchButton',disabled:pending || (!state.busy && !draft.trim()),onClick:act},t(state.busy?'orchChatStop':'orchChatSend'))));
+				state && !state.archived && react_jsx_runtime.jsx('textarea',{rows:1,placeholder:state.name?fill(t('orchDmPrompt'),{name:state.name}):t('orchChatInput'),'aria-label':t('orchChatInput'),value:draft,maxLength:64000,disabled:pending,onChange:e=>write(e.target.value),onKeyDown:e=>{if(chatEnter(e) && !state.busy){e.preventDefault();void act()}}}),
+				state && !state.archived && el('div',{className:'dshOrchDirectActions'},
+					el('span',{className:'dshOrchRecipient',title:t('orchDmNote')},seatIcon('chat'),t('orchDmLabel'),el('strong',null,state.name)),
+					state.model && el('span',{className:'dshOrchDmModel',title:state.model},shortModel(state.model)),
+					el('button',{type:'button',className:'dshOrchSend','data-stop':!!state.busy,'aria-label':t(state.busy?'orchChatStop':'orchChatSend'),title:t(state.busy?'orchChatStop':'orchChatSend'),disabled:pending || (!state.busy && !draft.trim()),onClick:act},
+						el('svg',{width:20,height:20,viewBox:'0 0 20 20','aria-hidden':true},state.busy?el('rect',{x:5,y:5,width:10,height:10,rx:2,fill:'currentColor'}):el('path',{d:'M10 16V4m-5 5 5-5 5 5',stroke:'currentColor',strokeWidth:1.8,strokeLinecap:'round',strokeLinejoin:'round',fill:'none'})))));
 		}
 		//#endregion
 		//#region src/client/style.js
 		const STYLE = `
 .dshOrchBoard,.dshOrchBoardEmpty{flex:1 1 auto;min-width:0;min-height:0;width:100%;height:100%;box-sizing:border-box;isolation:isolate;overflow:auto;padding:clamp(16px,4%,44px);font-size:14px;line-height:1.5;color:var(--dsw-alias-label-primary)}
 .dshOrchBoardEmpty{display:grid;place-items:center;text-align:center;color:var(--dsw-alias-label-secondary)}
-.dshOrchBoardHead,.dshOrchBoardGrid{max-width:1056px;margin-inline:auto}
+.dshOrchAvatar{display:inline-grid;place-items:center;width:29px;height:29px;flex:none;border-radius:8px;font:600 11.5px/1.2 'Segoe UI',sans-serif;color:color-mix(in srgb,var(--orch-person) 70%,var(--dsw-alias-label-primary));background:color-mix(in srgb,var(--orch-person) 13%,transparent);unicode-bidi:isolate}
+.dshOrchBoard,.dshOrchDirect,.dshOrchCard,.dshOrchModeSeat,.dshOrchLineage{--dsw-alias-brand-primary:var(--dsw-alias-state-business-primary,#4176e6)}
+.dshOrchBoard{container-type:inline-size;overflow-anchor:none;padding:clamp(12px,2.7%,32px) clamp(12px,3.8%,46px) 20px}
+.dshOrchBoardHead,.dshOrchBoardGrid{max-width:1130px;margin-inline:auto}
+.dshOrchLayoutToggle{margin-inline-start:auto;display:grid;place-items:center;width:32px;height:32px;background:transparent;border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);cursor:pointer;border-radius:8px}
+.dshOrchLayoutToggle:hover{color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-interactive-bg-hover)}
+.dshOrchListLabels{display:none}
+.dshOrchAssignment{display:flex;flex-direction:column;gap:8px;align-items:start;min-width:0}
 .dshOrchBoardHead,.dshOrchIdentity,.dshOrchTags,.dshOrchBoardFoot{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
 .dshOrchBoardHead{justify-content:space-between;font-size:16px;font-weight:600;margin-bottom:18px}
-.dshOrchBoardGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px}
-.dshOrchBoardCard{display:flex;flex-direction:column;align-items:stretch;gap:10px;min-width:0;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:14px;padding:18px;background:var(--dsw-alias-bg-base);color:inherit;font:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere}
+.dshOrchBoardGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+.dshOrchBoardCard{display:flex;flex-direction:column;align-items:stretch;gap:10px;min-width:0;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;padding:14px 15px 10px;background:var(--dsw-alias-bg-base);color:inherit;font:inherit;text-align:start;white-space:normal;overflow-wrap:anywhere}
 .dshOrchBoardCard:disabled{cursor:default;opacity:1}
 .dshOrchBoardCard:enabled{cursor:pointer}
 .dshOrchBoardCard:enabled:hover,.dshOrchMember summary:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dshOrchBoardCard:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.dshOrchIdentity{justify-content:space-between;font-size:16px}
+.dshOrchIdentity{font-size:14px;gap:8px}.dshOrchIdentity strong{min-width:0;flex:1}.dshOrchIdentity .dshOrchStatus{font-size:12px}
 .dshOrchBoard [data-tone=gray]{--tone:var(--dsw-alias-label-secondary)}
 .dshOrchBoard [data-tone=blue]{--tone:#438afa}
 .dshOrchBoard [data-tone=green]{--tone:#12ad83}
 .dshOrchBoard [data-tone=red]{--tone:#ed575c}
 .dshOrchBoard [data-tone=amber]{--tone:#e29718}
 .dshOrchBoard [data-tone=purple]{--tone:#a376ed}
-.dshOrchTags{gap:6px}
-.dshOrchTask{display:flex;align-items:baseline;gap:9px;border-radius:8px;padding:9px 10px;background:color-mix(in srgb,#438afa 8%,transparent);line-height:1.5}
-.dshOrchTask small{flex:none;font-size:12px;color:var(--dsw-alias-label-secondary)}
-.dshOrchTask strong{font-size:14px;font-weight:600;overflow-wrap:anywhere}
-.dshOrchTimeline{max-width:1056px;margin:32px auto 0;padding:20px 0 16px;border-top:1px solid var(--dsw-alias-border-l1);container-type:inline-size;overflow-wrap:anywhere}
+.dshOrchTags{gap:5px}
+.dshOrchTask{font-size:13.5px;font-weight:550;line-height:1.6;overflow-wrap:anywhere}
+.dshOrchTask small{font-size:12px;font-weight:400;color:var(--dsw-alias-label-secondary);margin-inline-end:8px}
+.dshOrchBoard[data-layout=list] .dshOrchTask small{display:none}
+.dshOrchTimeline{max-width:1130px;margin:24px auto 0;padding:16px 0;border-top:1px solid var(--dsw-alias-border-l1);container-type:inline-size;overflow-wrap:anywhere}
+.dshOrchDay{display:flex;align-items:center;gap:12px;margin:16px 0 10px;font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary)}
+.dshOrchDay:after{content:'';flex:1;border-top:1px solid var(--dsw-alias-border-l1)}
+.dshOrchEarlier{flex-basis:100%;min-width:0;color:var(--dsw-alias-label-secondary);font-size:12px}
+.dshOrchEarlier summary{cursor:pointer;width:fit-content}.dshOrchEarlier summary:hover{color:var(--dsw-alias-brand-primary)}
+.dshOrchEarlier[open] summary span:first-child,.dshOrchEarlier:not([open]) summary span:last-child{display:none}
+.dshOrchEarlier>div{padding:5px 10px;background:var(--dsw-alias-interactive-bg-hover);border-radius:6px}
+.dshOrchEventBody .dshOrchAvatar{width:24px;height:24px;border-radius:6px;font-size:10px}
+.dshOrchEventBody>.dshOrchTags,.dshOrchEvent[data-kind=change] .dshOrchEventTask{flex-basis:100%}
+.dshOrchEventBody>.dshOrchBoardMeta{margin-inline-start:auto}
 .dshOrchTimelineHead,.dshOrchFilters,.dshOrchEventBody{display:flex;flex-wrap:wrap;align-items:center;gap:7px 10px}
 .dshOrchTimelineHead{justify-content:space-between;margin-bottom:16px;font-size:16px}
 .dshOrchFilters{gap:4px}
@@ -2702,22 +2947,45 @@ window.__ModuleLoader__.load({
 .dshOrchFilters button:hover{background:var(--dsw-alias-interactive-bg-hover)}
 .dshOrchFilters button[aria-pressed=true]{background:color-mix(in srgb,#438afa 12%,transparent);color:color-mix(in srgb,#438afa 66%,var(--dsw-alias-label-primary));font-weight:600}
 .dshOrchTimeline ol{list-style:none;padding:0;margin:0}
-.dshOrchEvent{display:grid;grid-template-columns:124px minmax(0,1fr);position:relative;gap:4px 12px;padding:6px 0 16px 24px;line-height:24px;font-size:13px}
+.dshOrchEvent{display:grid;grid-template-columns:72px minmax(0,1fr);position:relative;gap:4px 12px;padding:6px 0 16px 24px;line-height:24px;font-size:13px}
 .dshOrchEvent:before{content:'';position:absolute;left:3px;top:14px;width:8px;height:8px;border-radius:50%;background:var(--tone);box-shadow:0 0 0 3px color-mix(in srgb,var(--tone) 14%,transparent)}
 .dshOrchEvent:not(:last-child):after{content:'';position:absolute;left:6.5px;top:26px;bottom:-10px;width:1px;background:var(--dsw-alias-border-l1)}
 .dshOrchEvent time,.dshOrchEvent del{font-size:12px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
-.dshOrchEvent .dshOrchTag{font-size:12px;line-height:18px;padding:2px 7px;border:none}
+.dshOrchBoard .dshOrchTag{font-weight:500;font-size:12px;line-height:18px;padding:2px 7px;border-inline-start-width:2px;border-radius:4px}
 .dshOrchEvent del.dshOrchTag{background:var(--dsw-alias-interactive-bg-hover);font-weight:400}
 .dshOrchAction{color:color-mix(in srgb,var(--tone) 62%,var(--dsw-alias-label-primary));font-weight:550}
 .dshOrchEventTask{font-size:14px}
 @container (max-width:560px){.dshOrchEvent{grid-template-columns:minmax(0,1fr)}.dshOrchFilters{gap:3px}.dshOrchFilters button{padding:4px 7px}.dshOrchEventBody{gap:5px 8px}}
 .dshOrchTag,.dshOrchStatus{font-size:13px;font-weight:600;color:color-mix(in srgb,var(--tone) 46%,var(--dsw-alias-label-primary))}
-.dshOrchTag{border-radius:6px;padding:2px 8px;background:color-mix(in srgb,var(--tone) 19%,transparent);border-inline-start:3px solid var(--tone)}
+.dshOrchTags,.dshOrchEventBody{min-width:0;max-width:100%}
+.dshOrchTag{box-sizing:border-box;max-width:100%;white-space:normal;overflow-wrap:anywhere;unicode-bidi:isolate;border-radius:6px;padding:2px 8px;background:color-mix(in srgb,var(--tone) 19%,transparent);border-inline-start:3px solid var(--tone)}
 .dshOrchStatus{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .dshOrchStatus:before{content:'';width:7px;height:7px;border-radius:50%;background:var(--tone)}
 .dshOrchBoardMeta,.dshOrchBoardFoot,.dshOrchMember summary{font-size:12px;color:var(--dsw-alias-label-secondary)}
 .dshOrchBoardFoot{margin-top:auto;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l1);font-variant-numeric:tabular-nums}
 .dshOrchBoardLink{margin-inline-start:auto}
+.dshOrchBoardFoot{gap:5px;padding-top:9px}.dshOrchBoardFoot .dshOrchBoardMeta:after{content:' ·'}
+.dshOrchBoard[data-layout=list] .dshOrchBoardGrid{grid-template-columns:minmax(0,1fr);gap:0;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;overflow:hidden}
+.dshOrchBoard[data-layout=list] .dshOrchBoardCard{border:0;border-radius:0;border-bottom:1px solid var(--dsw-alias-border-l1);padding:11px 16px}
+.dshOrchBoard[data-layout=list] .dshOrchBoardCard:last-child{border-bottom:0}
+.dshOrchBoard[data-layout=list] .dshOrchBoardCard:focus-visible{outline-offset:-2px}
+.dshOrchBoard[data-layout=list] .dshOrchAssignment{gap:5px}
+@container (min-width:710px){
+.dshOrchBoard[data-layout=list] .dshOrchBoardCard,.dshOrchListLabels{display:grid;grid-template-columns:minmax(175px,21%) minmax(0,1fr) 116px;gap:3px 16px;align-items:center}
+.dshOrchListLabels{background:var(--dsw-alias-interactive-bg-hover);padding:9px 16px;font-size:12px;color:var(--dsw-alias-label-secondary)}.dshOrchListLabels span:last-child{text-align:end}
+.dshOrchBoard[data-layout=list] .dshOrchBoardCard{grid-template-rows:auto auto;align-content:center}
+.dshOrchBoard[data-layout=list] :is(.dshOrchIdentity,.dshOrchBoardFoot){display:contents}
+.dshOrchBoard[data-layout=list] .dshOrchIdentity .dshOrchAvatar{grid-area:1/1/3/2}
+.dshOrchBoard[data-layout=list] .dshOrchIdentity strong{grid-area:1/1;padding-inline-start:37px;align-self:end}
+.dshOrchBoard[data-layout=list] .dshOrchBoardFoot .dshOrchBoardMeta{grid-area:2/1;padding-inline-start:37px;align-self:start}
+.dshOrchBoard[data-layout=list] .dshOrchBoardFoot .dshOrchBoardMeta:after{content:none}
+.dshOrchBoard[data-layout=list] .dshOrchAssignment{grid-area:1/2/3/3}
+.dshOrchBoard[data-layout=list] .dshOrchStatus{grid-area:1/3;justify-self:end;align-self:end}
+.dshOrchBoard[data-layout=list] .dshOrchWhen{grid-area:2/3;justify-self:start;align-self:start}
+.dshOrchBoard[data-layout=list] .dshOrchBoardLink{grid-area:2/3;align-self:start;font-size:0}
+.dshOrchBoard[data-layout=list] .dshOrchBoardLink:after{content:'↗';font-size:13px}
+.dshOrchBoard[data-layout=list] .dshOrchBoardCard:disabled .dshOrchBoardLink{display:none}
+}
 .dshOrchFlag,.dshOrchBoardCard:enabled .dshOrchBoardLink{color:var(--dsw-alias-brand-primary);font-weight:600}
 .dshOrchMember summary{cursor:pointer;border-radius:6px;padding:5px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dshOrchBoardHead .dshOrchManageToggle{font-weight:500;font-size:13px;padding:6px 14px}
@@ -2744,12 +3012,27 @@ window.__ModuleLoader__.load({
 .dshOrchActivity { max-width:min(44vw,28em); }
 .dshOrchCardTop{display:flex;align-items:center;gap:4px}
 .dshOrchCardTop .dshOrchChatOpen{flex:none;justify-content:center;width:30px;height:30px;font-size:18px}
-.dshOrchDirect{margin:8px auto 16px;width:min(100% - 32px,800px);box-sizing:border-box;padding:12px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:18px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);font-size:14px}
-.dshOrchDirect textarea{font:inherit;line-height:1.6;resize:vertical;width:100%;background:none;border:none;color:inherit;outline:none}
-.dshOrchDirect:focus-within{border-color:var(--dsw-alias-brand-primary)}
-.dshOrchDirectActions{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--dsw-alias-label-secondary)}
-.dshOrchDirectActions>span{flex:1}
-.dshOrchDirectActions button{cursor:pointer;color:inherit}
+.dshOrchDirect{margin:6px auto 14px;width:min(100% - 28px,812px);box-sizing:border-box;padding:12px 12px 9px 16px;border:1px solid var(--dsw-alias-border-l1);border-radius:20px;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-base);box-shadow:0 4px 20px #1725390d;font-size:14px;container-type:inline-size}
+.dshOrchDirect textarea{display:block;font:inherit;line-height:1.6;resize:none;width:100%;background:none;border:none;color:inherit;outline:none;field-sizing:content;min-height:40px;max-height:min(36vh,260px);box-sizing:border-box;padding:1px 2px 6px}
+.dshOrchDirect textarea::placeholder{color:var(--dsw-alias-label-caption)}
+.dshOrchDirect:focus-within{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 36%,var(--dsw-alias-border-l1))}
+.dshOrchDirectActions,.dshOrchRecipient{display:flex;align-items:center;gap:7px;font-size:13px;color:var(--dsw-alias-label-secondary);white-space:nowrap;min-width:0}
+.dshOrchRecipient strong,.dshOrchDmModel{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:500}.dshOrchRecipient svg{flex:none}.dshOrchDmModel{margin-inline-start:auto;margin-inline-end:6px}
+@container(max-width:420px){.dshOrchDmModel{display:none}}
+/* Keep the native ancestor path; suppress only the empty one-shot switcher in this header. */
+nav:has(+ div [data-slot="conversation.session.header.actions"] .dshOrchLineage)>span:last-child>[data-slot="conversation.session.header.lineage"][data-plugin="@deepseek-ai/dsh-client-ui-subagent"]:has([data-subagent-action]){display:none!important}
+.dshOrchLineage{min-width:0;color:var(--dsw-alias-label-primary)}
+.dshOrchLineage button{display:flex;align-items:center;gap:6px;font:inherit;cursor:pointer;color:inherit;border:0;border-radius:7px;background:none;padding:4px}
+.dshOrchLineage button:hover,.dshOrchLineage button[aria-current]{background:var(--dsw-alias-interactive-bg-hover)}
+.dshOrchLineage>button strong{max-width:min(35vw,22em);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dshOrchSiblings{position:fixed;inset:auto;margin:0;color:var(--dsw-alias-label-primary);z-index:1500;width:min(304px,100vw - 16px);background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:12px;padding:6px;box-sizing:border-box;box-shadow:0 8px 26px #11223e1f;overflow:auto}
+.dshOrchSiblings button{width:100%;padding:7px 9px;gap:9px;font-size:13px;text-align:start;white-space:normal;overflow-wrap:anywhere}
+.dshOrchSiblings button:disabled{opacity:.6;cursor:default}.dshOrchSiblings button>span:last-child{margin-inline-start:auto;font-size:12px;color:var(--dsw-alias-brand-primary)}
+.dshOrchDirect .dshOrchSend{flex:none;display:grid;place-items:center;cursor:pointer;border:0;border-radius:50%;width:32px;height:32px;background:var(--dsw-alias-brand-primary);color:white}
+.dshOrchRecipient:not(:has(+.dshOrchDmModel)){margin-inline-end:auto}
+@container(max-width:420px){.dshOrchDirectActions .dshOrchRecipient{margin-inline-end:auto}}
+.dshOrchDirect .dshOrchSend:disabled{opacity:.42;cursor:default}
+.dshOrchDirect [role=alert]{overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary)}
 
 .dshOrchPill[data-active] { color:var(--dsw-alias-label-primary);font-weight:600; }
 .dshOrchPill:hover,.dshOrchButton:hover { background:var(--dsw-alias-interactive-bg-hover); }
@@ -2782,9 +3065,66 @@ window.__ModuleLoader__.load({
 .dshOrchWarning{padding:5px 4px;font-size:13px;white-space:pre-wrap;color:var(--dsw-alias-state-error-primary)}
 .dshOrchCard pre{margin:4px 8px;max-height:14rem;padding:6px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--dsw-alias-markdown-code-block)}
 .dshOrchCard {
-  box-sizing:border-box;min-width:0;overflow-wrap:anywhere;padding:10px 12px;border-radius:10px;
+  box-sizing:border-box;min-width:0;overflow-wrap:anywhere;border-radius:10px;container-type:inline-size;
   color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);
+  --oc-line:var(--dsw-alias-border-l1);--oc-muted:var(--dsw-alias-label-secondary);--oc-accent:var(--dsw-alias-brand-primary);
+  --oc-success:var(--dsw-alias-state-success-primary,light-dark(#087e62,#54d4b2));
 }
+.dshOrchCard .dshOrchCardTop{padding:4px 8px;gap:2px}
+.dshOrchCard .dshOrchHead{flex:1;gap:11px;padding:8px 7px;line-height:1.5}
+.dshOrchCard .dshOrchAvatar{width:33px;height:33px;flex:none}
+.dshOrchCardMain,.dshOrchCardInfo{min-width:0;display:grid;gap:3px}
+.dshOrchCardMain{flex:1}
+.dshOrchCardWho{display:flex;align-items:center;min-width:0;gap:8px}
+.dshOrchCardWho strong,.dshOrchCardWho span,.dshOrchCardTask{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dshOrchCardWho strong{font-size:13.5px;font-weight:600}
+.dshOrchCardWho span{font-size:12px;color:var(--oc-muted);border-inline-start:1px solid var(--oc-line);padding-inline-start:8px;max-width:52%}
+.dshOrchCardTask{color:var(--dsw-alias-label-primary);font-size:13.5px;line-height:1.6;white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.dshOrchHead[aria-expanded=true] .dshOrchCardTask{-webkit-line-clamp:unset}
+.dshOrchCard .dshOrchCardWho strong,.dshOrchBoard .dshOrchIdentity strong{font-size:15px;font-weight:600}
+.dshOrchCard .dshOrchCardTop .dshOrchChatOpen{width:auto;display:flex;gap:5px;color:var(--oc-accent);padding:6px 8px;font-size:12px;white-space:nowrap;flex:none}
+.dshOrchCard .dshOrchChatOpen svg{width:16px;height:16px}
+.dshOrchCard .dshOrchCardInfo .dshOrchStepStatus,.dshOrchIdentity .dshOrchStatus{padding:2px 7px;border-radius:6px;background:color-mix(in srgb,currentColor 8%,transparent)}
+.dshOrchCard:has([data-status=running]),.dshOrchBoardCard[data-status=running]{border-color:color-mix(in srgb,#4176e6 50%,var(--dsw-alias-border-l1))}
+@container (max-width:580px){.dshOrchCard .dshOrchChatOpen span{display:none}}
+.dshOrchHead[aria-expanded=true] .dshOrchCardTask{white-space:normal;overflow-wrap:anywhere}
+.dshOrchCardInfo{flex:none;justify-items:end;font-size:12px;color:var(--oc-muted)}
+.dshOrchCard .dshOrchCardInfo .dshOrchStepStatus{display:flex;gap:5px;align-items:center;font-weight:500;border:0;padding:0;font-size:12px}
+.dshOrchCardInfo .dshOrchStepStatus::before{content:'';height:6px;width:6px;border-radius:50%;background:currentColor}
+.dshOrchCard .dshOrchCardInfo [data-status=completed]{color:var(--oc-success)}
+.dshOrchCard .dshOrchCardInfo [data-status=completed]::before{content:'✓';display:grid;place-items:center;width:12px;height:12px;font-size:10px;line-height:1;border:1px solid currentColor;background:none}
+.dshOrchCard .dshOrchCardInfo [data-status=running]{color:var(--oc-accent)}
+.dshOrchCard .dshOrchCardInfo [data-status=aborted]{color:var(--oc-muted)}
+.dshOrchCardArrow{width:6px;height:6px;flex:none;color:var(--oc-muted);border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 4px 3px}
+.dshOrchCard [aria-expanded=true]>.dshOrchCardArrow{transform:rotate(225deg);margin:3px 4px 0}
+.dshOrchCardTabs{display:flex;align-items:stretch;gap:22px;padding-inline:18px;border-block:1px solid var(--oc-line);overflow-x:auto}
+.dshOrchCardTabs button{display:flex;align-items:center;gap:6px;white-space:nowrap;color:var(--oc-muted);padding:10px 0;background:none;font:inherit;font-size:13px;cursor:pointer;border:0;border-bottom:2px solid transparent}
+.dshOrchCardTabs button[aria-selected=true]{color:var(--oc-accent);border-color:currentColor;font-weight:600}
+.dshOrchCardTabs button:hover{color:var(--oc-accent)}
+.dshOrchCardTabs button span{background:color-mix(in srgb,currentColor 9%,transparent);border-radius:5px;font-size:12px;padding:1px 6px}
+.dshOrchCardTabs button:focus-visible,.dshOrchCard .dshOrchScroll:focus-visible{outline:2px solid var(--oc-accent);outline-offset:-2px}
+.dshOrchCard .dshOrchScroll{padding:8px 18px;max-height:min(21rem,42vh);scrollbar-width:thin}
+.dshOrchCard .dshOrchScroll[hidden]{display:none}
+.dshOrchCard .dshOrchScroll:empty{display:none}
+.dshOrchCard .dshOrchTextBody{line-height:1.75;font-size:13.5px}
+.dshOrchCard .dshOrchCardMore{justify-content:center;border-top:1px solid var(--oc-line);border-radius:0;width:100%;padding:7px}
+.dshOrchCard>.dshOrchMeasure{padding:8px 18px;border-top:1px solid var(--oc-line);background:color-mix(in srgb,var(--oc-muted) 4%,transparent);border-radius:0 0 10px 10px;line-height:1.6}
+.dshOrchCard .dshOrchWarning{padding:6px 18px;max-height:7rem;overflow:auto}
+.dshOrchCard .dshOrchSteps{border:none;background:none}
+.dshOrchCard .dshOrchStep>summary,.dshOrchCard .dshOrchStepReadOnly{gap:10px;padding:8px 0}
+.dshOrchCard .dshOrchStep .dshOrchStepStatus{border:none;background:color-mix(in srgb,currentColor 9%,transparent)}
+.dshOrchCard .dshOrchStep [data-status=succeeded]{color:var(--oc-success)}
+.dshOrchCard .dshOrchStep [data-status=started]{color:var(--oc-accent)}
+@container (max-width:510px){
+.dshOrchCard .dshOrchHead{gap:7px;padding:6px 2px}
+.dshOrchCardWho{display:grid;gap:1px}
+.dshOrchCardWho span{max-width:100%;border:none;padding:0}
+.dshOrchCard .dshOrchAvatar{width:26px;height:26px}
+.dshOrchCardInfo{white-space:normal;max-width:27%;text-align:end;font-size:11px}
+.dshOrchCardTabs{gap:14px;padding-inline:10px}
+.dshOrchCard .dshOrchScroll,.dshOrchCard>.dshOrchMeasure{padding-inline:10px}
+}
+@container (max-width:340px){.dshOrchCard .dshOrchAvatar{display:none}.dshOrchCardTabs{gap:9px}.dshOrchCardTabs button{font-size:12px}}
 .dshOrchTextBody { margin:8px 0;font-size:14px; }
 .dshOrchTextBody :is(p,ul,ol) { margin:6px 0; }
 .dshOrchTextBody :is(ul,ol) { padding-inline-start:20px; }
@@ -2826,6 +3166,76 @@ window.__ModuleLoader__.load({
    Orchestrator preset is active. Chrome mirrors the native chip (28px, 13/20,
    radius-sm, hover fill) so it reads as one of the composer's own controls. ── */
 .dshOrchModeSeat{position:relative;display:flex;align-items:center;min-width:0}
+.dshOrchModeSeat .dshOrchSeatTrigger[data-menu]{gap:6px;padding:4px 7px;max-width:min(24vw,15em);border-radius:7px}
+.dshOrchModeSeat .dshOrchSeatTrigger[data-menu=settings]{flex:none}
+.dshOrchModeSeat .dshOrchSeatTrigger[data-active]{color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,currentColor 9%,transparent);font-weight:500}
+.dshOrchSeatTrigger svg,.dshOrchSeatRecord svg{flex:none;display:block}
+.dshOrchSeatTrigger .dshOrchSeatChevron{width:14px;height:16px}
+.dshOrchSeatTrigger .dshOrchWorkSummary{min-width:0;flex:0 1 auto;max-width:10em}
+.dshOrchModeSeat .dshOrchSeatPopover{inset-inline-end:calc(-1 * var(--orch-seat-adjust,0px));width:min(338px,calc(100vw - 24px));max-height:min(72vh,580px,var(--orch-seat-space,72vh));grid-template-columns:minmax(0,1fr);padding:8px;overscroll-behavior:contain}
+.dshOrchSeatPopover[data-menu=executor]{width:min(384px,calc(100vw - 24px))}
+.dshOrchSeatPopover .dshOrchSeatGroup{min-width:0;grid-template-columns:minmax(0,1fr)}
+.dshOrchSeatHeading,.dshOrchSeatStats summary,.dshOrchMemberTools,.dshOrchMemberName,.dshOrchMemberModel,.dshOrchSeatRecord .dshOrchTeamAction{display:flex;align-items:center;gap:6px;min-width:0}
+.dshOrchSeatHeading,.dshOrchSeatStats summary{padding:8px 9px;gap:9px}
+.dshOrchSeatHeading strong{font-size:14px}
+.dshOrchSeatHeading small,.dshOrchSeatStats summary span,.dshOrchMemberTotal,.dshOrchSeatColumns{font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dshOrchSeatHeading>:last-child,.dshOrchSeatStats summary span{margin-inline-start:auto}
+.dshOrchTeam .dshOrchSeatHeading .dshOrchTeamAction,.dshOrchSeatPopover .dshOrchAllModels,.dshOrchSeatPopover .dshOrchAddMember,.dshOrchTeamAction[data-action=chat]{color:var(--dsw-alias-brand-primary)}
+.dshOrchSeatPopover .dshOrchAllModels{justify-content:space-between}
+.dshOrchSeatPopover .dshOrchSeatStats{border-top:1px solid var(--dsw-alias-border-l1);padding-top:6px;min-width:0}
+.dshOrchSeatStats summary{cursor:pointer;list-style:none}
+.dshOrchSeatStats[open] summary svg{transform:rotate(180deg)}
+.dshOrchSeatPopover .dshOrchSeatPolicy{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;order:-1;border-top:0;margin:0;border-bottom:1px solid var(--dsw-alias-border-l1);padding:7px 0 11px}
+.dshOrchSeatPopover>.dshOrchSeatHeading{order:-2}
+.dshOrchSeatPolicy .dshOrchSeatGroupLabel{color:inherit;font:inherit}
+.dshOrchSeatPopover>.dshOrchSeatGroup>.dshOrchSeatRow{min-height:39px}
+.dshOrchSearchBox{display:block;position:relative;margin:0 4px 4px}
+.dshOrchSearchBox svg{position:absolute;inset-inline-start:10px;top:12px;color:var(--dsw-alias-label-caption)}
+.dshOrchSearchBox .dshOrchSeatSearch{padding:7px 8px 7px 33px}
+.dshOrchSeatOptions[data-primary] .dshOrchSeatOption{min-height:36px}
+.dshOrchSeatOptions[data-primary] .dshOrchSeatOption[data-selected]{color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,currentColor 8%,transparent);font-weight:600}
+.dshOrchSeatOptions[data-primary] [data-selected]:after{content:'✓'}
+.dshOrchSeatOptions [data-section]{position:relative;margin-top:26px}
+.dshOrchSeatOptions [data-section]:before{content:attr(data-section);position:absolute;inset-inline-start:8px;top:-22px;font-size:12px;font-weight:400;color:var(--dsw-alias-label-secondary);pointer-events:none}
+.dshOrchSeatPopover .dshOrchSeatConfirm[role=status]{font-size:12px;color:var(--dsw-alias-label-secondary);background:none}
+.dshOrchMemberGrid{container-type:inline-size;min-width:0}
+.dshOrchSeatRecord{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr) auto;align-items:center;gap:6px;padding:4px 6px;min-width:0}
+.dshOrchMemberName{background:none;cursor:pointer;color:inherit;border:0;text-align:start;padding:0;font:inherit;gap:8px}
+.dshOrchMemberName .dshOrchAvatar{width:29px;height:29px;font-size:11px}
+.dshOrchMemberName small,.dshOrchTeam .dshOrchSeatHeading small{font-size:11px;border-radius:5px;color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,currentColor 9%,transparent);padding:1px 5px;flex:none}
+.dshOrchMemberModel{margin-inline-start:auto}
+.dshOrchMemberModel>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dshOrchMemberTools{justify-content:flex-end;gap:2px;flex-wrap:wrap}
+.dshOrchMemberTools .dshOrchTeamAction{padding:5px}
+.dshOrchMemberTools .dshOrchTeamAction[data-action=stop],.dshOrchMemberTools .dshOrchTeamAction[data-action=remove]:hover{color:var(--dsw-alias-state-error-primary)}
+.dshOrchTeam .dshOrchMember{padding:4px 0;border:none}
+.dshOrchTeam .dshOrchMember[data-detail=true]{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 6%,transparent)}
+.dshOrchMemberGrid .dshOrchMember>.dshOrchSeatNote{padding:2px 12px 7px 46px}
+.dshOrchTeam[data-table=true] .dshOrchSeatRecord{grid-template-columns:minmax(0,1.4fr) minmax(0,1.15fr) minmax(90px,.68fr) minmax(152px,1fr);padding:12px 18px;gap:14px}
+.dshOrchTeam[data-table=true] .dshOrchMemberModel{margin:0;font-size:13px;color:var(--dsw-alias-label-primary)}
+.dshOrchTeam[data-table=true] .dshOrchMemberName{font-size:14px}
+.dshOrchTeam[data-table=true] .dshOrchMemberGrid{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;overflow:hidden}
+.dshOrchTeam[data-table=true] .dshOrchMember+.dshOrchMember{border-top:1px solid var(--dsw-alias-border-l1)}
+.dshOrchSeatColumns{background:var(--dsw-alias-bg-layer-1)}
+.dshOrchSeatColumns>:last-child{text-align:end}
+.dshOrchSettingsPage .dshOrchTeam .dshOrchAddMember{margin:0 0 12px;justify-self:end;width:auto;background:var(--dsw-alias-brand-primary);color:white;border:0;padding:7px 12px}
+.dshOrchSettingsPage .dshOrchMemberGrid .dshOrchSeatConfirm{margin:4px 12px 10px}
+@container (max-width:700px){
+ .dshOrchTeam[data-table=true] .dshOrchSeatRecord{grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;padding:7px 9px}
+ .dshOrchTeam[data-table=true] .dshOrchSeatColumns{display:none}
+ .dshOrchTeam[data-table=true] .dshOrchMemberTools{grid-row:1;grid-column:2}
+ .dshOrchTeam[data-table=true] .dshOrchMemberTotal{text-align:end}
+ .dshOrchMemberTools [data-action=chat]>span{display:none}
+}
+@media(max-width:680px){.dshOrchModeSeat .dshOrchSeatTrigger[data-menu]{gap:3px;padding-inline:5px}.dshOrchModeSeat .dshOrchSeatChevron{display:none}.dshOrchModeSeat .dshOrchSeatTrigger[data-menu=executor] .dshOrchSeatText{display:none}.dshOrchModeSeat .dshOrchSeatTrigger[data-menu=executor]{max-width:32vw}}
+.dshOrchPrimarySettings summary{display:flex;align-items:center;justify-content:space-between;cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary);padding:8px;border-top:1px solid var(--dsw-alias-border-l1)}
+.dshOrchPrimarySettings[open] summary svg{transform:rotate(180deg)}
+.dshOrchSeatRecord .dshOrchMemberTools .dshOrchTeamAction[data-action=chat]{color:var(--dsw-alias-brand-primary)}
+.dshOrchSeatPopover .dshOrchMemberName strong{font-weight:600;overflow-wrap:anywhere;min-width:0}
+.dshOrchSeatPopover .dshOrchMemberTools{max-width:90px}
+.dshOrchSeatPopover .dshOrchSeatRecord .dshOrchMemberModel{max-width:100%}
+.dshOrchSeatPopover .dshOrchSeatRecord .dshOrchTeamAction[data-action=select]{padding-inline:2px}
+.dshOrchModeSeat .dshOrchSeatTrigger .dshOrchWorkSummary{flex:0 1 auto;min-width:0}
 .dshOrchSeatTrigger{
   display:flex;align-items:center;gap:4px;min-width:0;max-width:min(52vw,26em);height:28px;padding:0 4px 0 8px;
   border:none;border-radius:var(--dsw-radius-sm);outline:none;background:transparent;
@@ -2835,6 +3245,12 @@ window.__ModuleLoader__.load({
 .dshOrchSeatTrigger:focus-visible{box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}
 .dshOrchSeatTrigger:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}
 .dshOrchSeatTrigger[data-active]{color:var(--dsw-alias-label-primary);font-weight:600}
+.dshOrchWorkSummary{font-size:12px;line-height:18px;font-weight:550;font-variant-numeric:tabular-nums;border-radius:6px;padding:1px 6px;color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,currentColor 9%,transparent);white-space:nowrap}
+.dshOrchWorkSummary[data-phase=review]{color:var(--dsw-alias-label-primary);background:color-mix(in srgb,#e29718 18%,transparent)}
+.dshOrchWorkSummary[data-phase=offline]{color:var(--dsw-alias-label-secondary)}
+.dshOrchSeatTrigger .dshOrchWorkSummary{flex:none;box-sizing:border-box;max-width:calc(100% - 18px);overflow:hidden;text-overflow:ellipsis}
+.dshOrchWorkRow{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px;font-size:13px;overflow-wrap:anywhere}
+.dshOrchWorkRow .dshOrchTeamAction{flex:none;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1)}
 .dshOrchSeatText{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dshOrchSeatFlag{flex:none;color:var(--dsw-alias-label-caption);font-size:12px}
 .dshOrchSeatChevron{flex:none;width:12px;height:12px;transition:transform .12s ease}
@@ -3002,6 +3418,15 @@ window.__ModuleLoader__.load({
 				locale: NS,
 				inject: sessionProps
 			}, OrchModelCapsule));
+			ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+				name:'conversation.session.header.actions', id:`${NS}-siblings`,order:-100,locale:NS,
+				inject:id=>{
+					const address=id && sessions.subagentAddress(id);
+					if(!address || !chat.select({session:{subagent:{address}}})) return {};
+					const parent=sessionProps(address.parentSessionId);
+					return {child:address.childSessionId,board:parent.store.board,openChat:parent.openChat};
+				}
+			},ExecutorLineage));
 			ctx.slots.inject('conversation.view', () => ctx.slots.register({
 				name: 'conversation.view', id: `${NS}-board`, order: 1000, locale: NS,
 				label: () => ctx.locale.bind(NS)('orchBoard'), inject: id=>{

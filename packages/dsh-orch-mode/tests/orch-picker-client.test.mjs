@@ -4,6 +4,52 @@ import { test } from 'node:test'
 import vm from 'node:vm'
 
 const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+test('three menus isolate planner selection, child chat, stop and session settings', async () => {
+  let loader, cursor = 0
+  const hooks = [], calls = []
+  const ui = {
+    useEffect() {}, useRef: current => ({current}), useMemo: fn => fn(), useSyncExternalStore: (_,get) => get(),
+    useState(initial) {
+      const i=cursor++
+      if (!(i in hooks)) hooks[i]=initial
+      return [hooks[i],v=>{ hooks[i]=typeof v==='function'?v(hooks[i]):v }]
+    },
+  }
+  const jsx = (type,props) => type.name==='TeamRoster' ? type(props) : {...props,type}
+  vm.runInNewContext(source.replace('exports.apply = apply;', 'exports.Seat = OrchModelCapsule; exports.apply = apply;'), {
+    window:{__ModuleLoader__:{load(s){loader=s}}},
+  })
+  const { Seat }=loader.factory(id=>id==='react'?ui:{jsx,jsxs:jsx})
+  const state={enabled:true, models:models.map(m=>({...m,roles:['executor']})), controls:{planner:controls}, planner:controls,
+    executors:[{id:'main',name:'A',model:'Orion',childId:'one'},{id:'worker',name:'B',model:'Plain',childId:'two',busy:true}]}
+  const store={getSnapshot:()=>state, selectPlanner:p=>calls.push({...p}) && 'ok', team:p=>calls.push({...p}) && 'ok'}
+  function nodes(n){return n?.type?[n,...[n.children].flat(4).flatMap(nodes)]:[]}
+  function render(){
+    cursor=0
+    return nodes(Seat({composer:{forSession:()=>store}, t:k=>k, sessionId:'parent', openChat:(...args)=>calls.push(args)}))
+  }
+  const trigger=id=>render().find(n=>n.type==='button' && n['data-menu']===id).onClick()
+  assert.equal(render().filter(n=>n.className==='dshOrchSeatTrigger').length,3)
+  trigger('planner')
+  assert.ok(!render().some(n=>n.className==='dshOrchMember'))
+  render().find(n=>n.type==='input').onChange({target:{value:'cloud two'}})
+  const opts=render().filter(n=>n.className==='dshOrchSeatOption')
+  assert.equal(opts.length,1)
+  await opts[0].onClick()
+  assert.equal(calls.pop().provider,'b')
+  trigger('executor')
+  assert.equal(render().filter(n=>n.className==='dshOrchMember').length,2)
+  await render().find(n=>n['data-action']==='stop').onClick()
+  assert.deepEqual(calls.pop(),{action:'stop',childId:'two',executor:'worker'})
+  render().filter(n=>n['data-action']==='chat')[1].onClick()
+  assert.deepEqual(calls.pop(),['two','B'])
+  assert.ok(!render().some(n=>n.className==='dshOrchSeatPopover'))
+  trigger('settings')
+  assert.equal(render().filter(n=>n.type.name==='OrchPoolEditor').length,2)
+  assert.ok(render().some(n=>n.className==='dshOrchSeatStats'))
+  assert.ok(!render().some(n=>n.className==='dshOrchMember'))
+})
+
 const models = [
   { id: 'llm:a/orion', provider: 'a', providerName: 'Cloud One', name: 'Orion', model: 'orion' },
   { id: 'llm:b/orion', provider: 'b', providerName: 'Cloud Two', name: 'Orion', model: 'orion' },

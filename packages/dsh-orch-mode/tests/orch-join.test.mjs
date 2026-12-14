@@ -3,17 +3,17 @@ import assert from 'node:assert/strict'
 import { mailbox } from '../src/orch-mail.js'
 import { joinScope, backgroundAllowed } from '../src/orch-join.js'
 
-function fixture() {
+function fixture(options={}) {
   const members=['A','B','C'].map(name=>({name,id:name})),session={},busy=new Map(),pending=new Map(),messages=[]
   const dbs=members.map(()=>{let value;return {team:()=>({members}),receiptMeta:()=>value,receipt:()=>value,saveReceipt:v=>{value=v}}})
   const team={rows:()=>members,dbFor:(_,m)=>dbs[members.indexOf(m)],key:(_,m)=>m.id}
-  const mail=mailbox(team,pending),join=joinScope({mail,team,storeFor:()=>dbs[0],busy,pending})
+  const mail=mailbox(team,pending),join=joinScope({mail,team,storeFor:()=>dbs[0],busy,pending,...options})
   const agent={session,steer:m=>messages.push(m)},control=new AbortController()
   function start(i,background=false) {
     const d=Promise.withResolvers(),key=members[i].id,ctrl=new AbortController()
     ctrl.signal.addEventListener('abort',()=>d.resolve({status:'aborted'}))
     busy.set(key,ctrl)
-    mail.begin(dbs[i],key,members[i],key,()=>d.promise,()=>busy.delete(key),background)
+    mail.begin(dbs[i],key,members[i],key,()=>d.promise,()=>busy.delete(key),background,()=>join.completed(agent))
     return d
   }
   const wait=(mode,name,ms)=>join.wait(session,mode,control.signal,'call',name,ms)
@@ -32,7 +32,7 @@ test('all on a soft timeout returns only completed results, then accepts more wo
   assert.equal(f.busy.get('B').signal.aborted,false)
   const c=f.start(2);c.resolve({status:'completed',text:'three'})
   const next=await f.wait('any');assert.equal(next.timedOut,false);assert.deepEqual(next.results.map(r=>r.task),['C']);f.ack()
-  b.resolve({status:'completed',text:'two'});await f.stop();assert.match(f.messages[0].content[0].text,/two/)
+  b.resolve({status:'completed',text:'two'});await f.pending.get('B');await f.stop();assert.match(f.messages[0].content[0].text,/two/)
 })
 
 test('target and any can wake without cancellation, invalid timeout has no effects',async()=>{
@@ -62,19 +62,101 @@ test('poll never consumes; target leaves unrelated unread failures for automatic
   assert.equal(f.messages.length,1)
 })
 
-test('close waits for every foreground member; cancelling one does not touch the others',async()=>{
+const tick=()=>new Promise(resolve=>setImmediate(resolve))
+
+test('idle does not wait for all; cancelling one does not touch the others',async()=>{
   const f=fixture(),a=f.start(0);f.start(1);const c=f.start(2,true)
   assert.throws(()=>f.wait('cancel'));assert.throws(()=>f.wait('target','unknown'))
   assert.equal((await f.wait('cancel','B')).results[0].status,'aborted');f.ack()
-  const blocked=f.stop();await Promise.resolve();assert.equal(f.messages.length,0)
-  a.resolve({status:'completed',text:'handoff A'});await blocked
+  await f.stop();assert.equal(f.messages.length,0);f.agent.status='idle'
+  a.resolve({status:'completed',text:'handoff A'});await f.pending.get('A');await tick()
   assert.equal(f.messages.length,1);assert.match(f.messages[0].content[0].text,/handoff A/)
   assert.deepEqual([...f.pending.keys()],['C']);c.resolve({status:'completed'});await f.pending.get('C')
 })
 
-test('STOP interrupts the barrier and foreground only, leaving direct chats alone',async()=>{
-  const f=fixture();f.start(0);f.start(1,true);f.busy.set('C',new AbortController())
+const userMessage=id=>({id,source:{kind:'user'},content:[{type:'text',text:id}]})
+
+test('ordinary human followups move once in order; notices, deleted input and detached agents do not move',async()=>{
+  let live=true
+  const f=fixture({live:()=>live}),{agent,join}=f
+  const first=userMessage('first'), second=userMessage('second'), dropped=userMessage('dropped')
+  const notice={...userMessage('notice'),source:{kind:'orch-execution'}}
+  const nextTurn=[notice,first,second,dropped],nextStep=[]
+  agent.status='running';agent.inbox={nextTurn,nextStep,remove(id){const i=nextTurn.findIndex(m=>m.id===id);if(i<0)return false;nextTurn.splice(i,1);return true}}
+  agent.steer=m=>{nextStep.push(m);join.inserted(agent,m)}
+  for(const message of nextTurn) join.inserted(agent,message)
+  agent.inbox.remove(dropped.id);await tick()
+  assert.deepEqual(nextStep,[first,second]);assert.deepEqual(nextTurn,[notice])
+  nextTurn.push(dropped);join.inserted(agent,dropped);live=false;await tick()
+  assert.deepEqual(nextTurn,[notice,dropped]);assert.equal(nextStep.length,2)
+})
+
+test('human input releases all, preserves ready results, and never cancels unfinished work',async()=>{
+  const f=fixture(),a=f.start(0),b=f.start(1)
+  f.agent.status='running';f.agent.inbox={nextStep:[],nextTurn:[]}
+  const waiting=f.wait('all',undefined,10000)
+  a.resolve({status:'completed',text:'already done'});await f.pending.get('A')
+  const msg=userMessage('change');f.agent.inbox.nextStep.push(msg)
+  f.join.inserted(f.agent,msg)
+  const partial=await waiting
+  assert.equal(partial.interrupted,true);assert.equal(partial.timedOut,false)
+  assert.deepEqual(partial.running,['B']);assert.equal(partial.results[0].text,'already done');f.ack()
+  assert.ok(!f.busy.get('B').signal.aborted)
+  for(const mode of ['any','target']) {
+    const interrupted=await f.join.wait(f.session,mode,f.control.signal,'early',mode==='target'?'B':undefined,10000,f.agent)
+    assert.equal(interrupted.interrupted,true);assert.deepEqual(interrupted.results,[])
+  }
+  f.agent.inbox.nextStep=[]
+  const remaining=f.wait('any');f.join.inserted(f.agent,{...msg,source:{kind:'goal'}})
+  b.resolve({status:'completed',text:'later'})
+  const final=await remaining;assert.equal(final.interrupted,undefined);assert.deepEqual(final.results.map(r=>r.text),['later'])
+})
+
+test('armed goal yields on first handoff or user input, not on every idle round',async()=>{
+  const f=fixture({armed:()=>true}),a=f.start(0),b=f.start(1)
+  let ended=false
+  const parked=f.stop().then(()=>{ended=true})
+  await tick();assert.equal(ended,false)
+  f.join.nudge(f.agent);await parked;assert.equal(f.messages.length,0)
+  const parkedAgain=f.stop();a.resolve({status:'completed',text:'ready A'});await parkedAgain
+  assert.equal(f.messages.length,1);assert.match(f.messages[0].content[0].text,/ready A/)
+  assert.ok(f.pending.has('B'));b.resolve({status:'completed'});await tick()
+})
+
+test('active planner gets one merged batch; explicit wait consumes only its result',async()=>{
+  const f=fixture(),a=f.start(0),b=f.start(1),c=f.start(2)
+  f.agent.status='running'
+  const wait=f.wait('target','A')
+  a.resolve({status:'completed',text:'explicit'});b.resolve({status:'completed',text:'other B'});c.reject(Error('other C'))
+  await wait;f.ack();await tick();assert.equal(f.messages.length,0)
+  const step={kind:'enter',messages:[{id:'user'}]}
+  const next=f.join.beforeStep(f.agent,step)
+  assert.equal(next.messages.length,2)
+  const message=next.messages[1],text=message.content[0].text
+  assert.match(text,/other B/);assert.match(text,/other C/);assert.doesNotMatch(text,/explicit/)
+  assert.equal(f.dbs[1].receipt().read,undefined)
+  f.join.observe(f.session,{type:'user/message',data:message});await f.stop()
+  assert.equal(f.messages.length,0);assert.equal(f.dbs[2].receipt().read,true)
+})
+
+test('idle bursts wake once and stale handles or aborted turns never wake',async()=>{
+  let live=true
+  const f=fixture({live:()=>live});f.agent.status='idle'
+  f.start(0).resolve({status:'completed',text:'one'});f.start(1).resolve({status:'completed',text:'two'})
+  await tick();await tick();assert.equal(f.messages.length,1)
+  assert.match(f.messages[0].content[0].text,/one.*two/)
+  f.join.observe(f.session,{type:'user/message',data:f.messages[0]})
+  const c=f.start(2);c.resolve({status:'completed'});await f.pending.get('C');live=false
+  await tick();assert.equal(f.messages.length,1);assert.ok(!f.dbs[2].receipt().read)
+  const g=fixture();g.agent.status='idle';g.start(0)
+  g.join.observe(g.session,{type:'turn/end',data:{reason:{kind:'aborted'}}});await tick();await tick()
+  assert.equal(g.messages.length,0)
+})
+
+test('STOP interrupts the armed goal and foreground only, leaving direct chats alone',async()=>{
+  const f=fixture({armed:()=>true});f.start(0);f.start(1,true);f.busy.set('C',new AbortController())
   const blocked=f.stop();f.control.abort();await assert.rejects(blocked,{name:'AbortError'})
+  f.join.observe(f.session,{type:'turn/end',data:{reason:{kind:'aborted'}}})
   await f.pending.get('A');assert.equal(f.dbs[0].receipt().status,'aborted')
   assert.equal(f.busy.get('C').signal.aborted,false);assert.equal(f.messages.length,0)
   assert.equal(f.busy.get('B').signal.aborted,false);f.busy.get('B').abort();await f.pending.get('B')

@@ -16,14 +16,56 @@ function temp(t, release) {
 
 // Load only the data transformations from the actual distributed module, not a
 // second implementation of the reducer or a mock conversation renderer.
-function cardModel() {
+function cardModel(ui) {
   const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   let spec
-  vm.runInNewContext(source.replace('exports.apply = apply;', 'exports.model = { cardRows, cardView, callArgs, orchExchangeDefinition, cacheCoverage, orchUsageReading };'), {
+  vm.runInNewContext(source.replace('exports.apply = apply;', 'exports.model = { OrchWorkCard, cardExcerpt, cardRows, cardView, callArgs, orchExchangeDefinition, cacheCoverage, orchUsageReading };'), {
     window: { __ModuleLoader__: { load: s => { spec = s } } },
   })
-  return spec.factory(() => ({})).model
+  const jsx = (type, props, key) => ({ type, props, key })
+  return spec.factory(id => id === 'react' ? ui ?? {} : { jsx, jsxs: jsx }).model
 }
+
+test('B2 uses only public assignment metadata; tabs expose the actual dispatch, activity and final handoff', () => {
+  let opened = null, log = { events: [], finish: { status:'completed', executorName:'Original', text:'First paragraph.\n\nFull evidence.', model:'provider/gemini-4-neon', calls:13 } }
+  const { OrchWorkCard, callArgs, cardExcerpt } = cardModel({
+    useState: v => v === null ? [opened, next => { opened = next }] : [v?.events ? log : v, () => {}],
+    useMemo: fn => fn(), useRef: current => ({ current }), useEffect() {},
+  })
+  const data = { ...callArgs(JSON.stringify({ task:'  Validate P5  ', executor:'Older', instruction:'Assignment only', reasoning:'private' })),
+    value: { status:'running', text:'DISPATCH_ONLY', task:'internal-call-id' } }
+  const render = () => OrchWorkCard({ data, t:k=>k, store:{}, callId:'d1' })
+  function nodes(node, check) {
+    if (Array.isArray(node)) return Array.from(node).flatMap(x=>nodes(x, check))
+    if (!node?.props) return []
+    return [...(check(node) ? [node] : []), ...nodes(node.props.children, check)]
+  }
+  const byClass = name => nodes(render(), x=>x.props.className===name)[0]
+  const tabs = () => nodes(render(), x=>x.props.role==='tab')
+  const panel = () => nodes(render(), x=>x.props.role==='tabpanel' && !x.props.hidden)[0]
+  assert.equal(data.task, 'Validate P5')
+  assert.equal(data.reasoning, undefined)
+  assert.equal(callArgs({ task: 'invalid\nprivate' }).task, '')
+  assert.equal(callArgs({ task: 'x'.repeat(49) }).task, '')
+  assert.equal(cardExcerpt('😀'.repeat(230)), '😀'.repeat(220)+'…')
+  const collapsed = JSON.stringify(render())
+  assert.match(collapsed, /Validate P5/);assert.match(collapsed, /Original/);assert.match(collapsed, /provider\/gemini-4-neon/)
+  assert.doesNotMatch(collapsed, /Assignment only|DISPATCH_ONLY|internal-call-id|Full evidence/)
+  byClass('dshOrchHead').props.onClick()
+  assert.equal(tabs().length, 3);assert.equal(tabs()[0].props['aria-selected'], true)
+  assert.match(JSON.stringify(panel()), /First paragraph/);assert.doesNotMatch(JSON.stringify(panel()), /Full evidence|DISPATCH_ONLY/)
+  byClass('dshOrchRead dshOrchCardMore').props.onClick();assert.match(JSON.stringify(panel()), /Full evidence/)
+  tabs()[2].props.onClick();assert.match(JSON.stringify(panel()), /Assignment only/)
+  tabs()[0].props.onClick();assert.match(JSON.stringify(panel()), /Full evidence/)
+  byClass('dshOrchHead').props.onClick();data.task='';assert.equal(byClass('dshOrchCardTask'), undefined)
+  log = { events:[{ kind:'action', phase:'started', callId:'x', at:10 }] }
+  byClass('dshOrchHead').props.onClick();assert.equal(tabs()[1].props['aria-selected'], true)
+  log.events.push({kind:'action', phase:'failed', callId:'x', at:12, output:'failure detail'})
+  log.finish = { status:'error', text:'public error' }
+  assert.match(JSON.stringify(byClass('dshOrchWarning')), /failure detail/)
+  assert.equal(tabs()[1].props['aria-selected'], true)
+  log.finish = { status:'completed', text:'Recovered' };assert.equal(tabs().length, 0)
+})
 
 test('cache coverage distinguishes absent reports, explicit zero, duplicate usage and estimated context', async t => {
   const db = openOrchStore(temp(t), 'cache')

@@ -311,7 +311,14 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
 
   const team = createMembers({storeFor,open,catalog,selection,busy:sessionsBusy,select:selectExecutor,controlsFor,release:key=>close(key)})
   const mailJobs=new Map(), mail=mailbox(team,mailJobs)
-  const join=joinScope({mail,team,storeFor,busy:sessionsBusy,pending:mailJobs})
+  let disposed=false
+  const join=joinScope({mail,team,storeFor,busy:sessionsBusy,pending:mailJobs,
+    live:agent=>!disposed && !agent.session.header?.parentSession && ctx.get?.('agents')?.get(agent.session.id)===agent && attached(agent.session),
+    armed:agent=>{
+      const goal=ctx.get?.('goals')?.get(agent)
+      return goal?.phase==='active' && goal.activation==='armed'
+    },
+  })
   async function selectPlanner(session, agent, payload, signal) {
     const list = catalog(), entries = roleEntries('planner', list)
     const ext = roleService()
@@ -478,7 +485,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       // Never fall back to the child's private or pre-upgrade notebook.
       return child ? this.context.scope(child,'task').execute({action:'memory'}) : {ok:true,note:''}
     },
-    wait(agent,mode,signal,callId,executor,timeoutMs) { return join.wait(requireSession(agent.session),mode,signal,callId,executor,timeoutMs) },
+    wait(agent,mode,signal,callId,executor,timeoutMs) { return join.wait(requireSession(agent.session),mode,signal,callId,executor,timeoutMs,agent) },
+    handoffs:join,
     stopping(payload) {
       const session=payload.agent.session
       if (attached(session) && !session.header?.parentSession) return join.stopping(payload)
@@ -559,7 +567,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           const key = member ? team.key(session,member) : id
           if (['history','open','status'].includes(action)) {
             if (!current && ![...roster(main).map(m=>m.id),...(main.team()?.archived??[])].some(slot=>open(slotKey(id,slot)).activity.ownsChild(childId))) throw fault('invalid-input', 'Unknown executor session')
-            if (action === 'status') return {ok:true,value:{busy:current && sessionsBusy.has(key),archived:!current,name:member?.name,error:chatErrors.get(childId)}}
+            if (action === 'status') return {ok:true,value:{busy:current && sessionsBusy.has(key),archived:!current,name:member?.name,model:current ? executorRoute(db.selection()).model : undefined,error:chatErrors.get(childId)}}
             if (action === 'open') {
               const { executorAddress } = await import('./orch-address.js')
               return {ok:true,value:await executorAddress(ctx,id,childId,member?.name,signal)}
@@ -973,7 +981,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           return mail.begin(db,key,member,callId,async()=>{
             try { return await perform(signal,independent) }
             catch (err) { if (!signal.aborted) throw err; return {status:'aborted',text:'Execution stopped. Verify prior effects before retrying.'} }
-          },()=>sessionsBusy.delete(key),background)
+          },()=>sessionsBusy.delete(key),background,()=>join.completed(agent))
         } catch(err) {
           sessionsBusy.delete(key)
           throw fault('orch-busy',err.message)
@@ -1062,6 +1070,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       plannerRunning.delete(session)
     },
     dispose() {
+      disposed=true
+      for(const id of stores.keys()) join.nudge(ctx.get?.('agents')?.get(id))
       branches.close()
       this.context?.dispose()
       capabilities.clear()

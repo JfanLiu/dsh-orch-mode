@@ -2,16 +2,30 @@ import {invalid, memberOf, roster, MAX_TEAM} from './orch-team.js'
 
 export const tagColors=['blue','green','amber','red','purple','gray']
 export function cleanTags(tags) {
-  if (!Array.isArray(tags) || tags.length>4) throw invalid('Use 0–4 tags per executor; [] clears all.')
-  const seen=new Set()
-  return tags.map(tag=>{
-    const text=typeof tag?.text==='string' ? tag.text.trim() : ''
-    const color=tag?.color ?? 'blue'
-    if (!text || [...text].length>24 || /[<>\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(text) || seen.has(text)) throw invalid('Use distinct, plain one-line tags, each 1–24 characters.')
-    if (!tagColors.includes(color)) throw invalid('Unsupported tag color.')
-    seen.add(text)
-    return {text,color}
-  })
+  if (!Array.isArray(tags)) throw invalid('Supply an array of labels; [] clears all.')
+  // The board renders text nodes, not markup. Keep comparisons such as x<1.
+  // Bound the entire annotation, including per-chip overhead, not each label.
+  const labels=new Map()
+  let remaining=512
+  for (const tag of tags) {
+    if (typeof tag?.text!=='string') throw invalid('Supply text for each label.')
+    const raw=tag.text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,'')
+      .replace(/[\s\p{Cc}]+/gu,' ').trim().toWellFormed()
+    if (!raw) continue
+    const tone=typeof tag.color==='string' ? tag.color.trim().toLowerCase() : ''
+    const color=tagColors.includes(tone) ? tone : 'blue'
+    if (labels.has(raw)) { if(tagColors.includes(tone)) labels.get(raw).color=color; continue }
+    remaining-=16
+    if (remaining<2) { labels.set('…',{text:'…',color:'gray'}); break }
+    const chars=[...raw.slice(0,remaining*2+2)]
+    if (chars.length>remaining) {
+      const text=chars.slice(0,remaining-1).join('')+'…'
+      labels.set(text,{text,color}); break
+    }
+    labels.set(raw,{text:raw,color})
+    remaining-=chars.length
+  }
+  return [...labels.values()]
 }
 
 export function cleanTask(value) {
@@ -38,7 +52,9 @@ export function setTags(db, entries) {
     if (!e?.name || e.model || e.duty || (e.task===undefined && e.tags===undefined)) throw invalid('Tag updates only take name, task and tags.')
     const {id}=memberOf(db,e.name)
     if (updates.has(id)) throw invalid('Specify each executor once.')
-    updates.set(id,{...(e.task!==undefined && {task:cleanTask(e.task)}),...(e.tags!==undefined && {tags:cleanTags(e.tags)})})
+    const tags=e.tags===undefined ? undefined : cleanTags(e.tags)
+    // Only an explicit [] clears existing labels; whitespace alone is a no-op.
+    updates.set(id,{...(e.task!==undefined && {task:cleanTask(e.task)}),...(tags && (tags.length || !e.tags.length) && {tags})})
   }
   const members=roster(db).map(m=>updates.has(m.id)?{...m,...updates.get(m.id)}:m)
   saveAnnotations(db,{...db.team(),members})
