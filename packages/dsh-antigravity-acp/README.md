@@ -10,7 +10,7 @@ Install the official CLI separately. Set `agyPath` to its absolute executable pa
 agy acp --login --app-data-dir agy-acp-probe --gemini-dir .gemini
 ```
 
-The settings panel can show the CLI path, copy the login command, or query usage on demand. The usage command may report a different default account. This plugin does not collect Google credentials or poll quota.
+Settings → Antigravity ACP shows the detected CLI, host-specific login command, remaining quota and local reset countdowns. The first CLI group is displayed as Gemini and the second as Claude / GPT. The CLI default account may differ from the ACP account. The composer can show percentages (default), bars, or nothing. Click to refresh. Opening settings or focusing an enabled ACP composer can fetch usage when the five-minute cache is stale. No background quota polling or Google credential collection. Image attachment headers take precedence over filename and MIME hints, including WebP screenshots labeled PNG.
 
 ## Routing and continuity
 
