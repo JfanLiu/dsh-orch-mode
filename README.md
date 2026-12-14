@@ -8,45 +8,56 @@ English | [简体中文](README.zh-CN.md)
 
 A native **Planner + Multi-Executor** orchestration suite for **DeepSeek Harness (DSH) 0.3**, bundled with an optional official **Antigravity ACP** route adapter (`dsh-antigravity-acp`).
 
-A strong **Planner** model understands intent, designs solutions, coordinates work, and reviews outcomes (read-only by default), while one or more persistent **Executors** run commands, edit files, and operate in parallel — each inside its own isolated native DSH session.
+A strong **Planner** model understands intent, designs solutions, coordinates parallel work, and reviews outcomes (read-only by default), while up to 12 persistent **Executors** run commands, edit files, and report back asynchronously — each in its own isolated native DSH session.
 
 ## Demo
 
-### Parallel Multi-Executor Dispatch & Inline Execution Cards
+### Executors Board — Cards View & List View
 
-Select **Orchestrator** in the mode bar to delegate tasks to a single executor or spin up a named team that runs commands in parallel, streaming compact inline execution cards directly inside the main thread.
+Switch to the **Executors** tab (`对话 / 轨迹 / 执行者`) to monitor an entire multi-executor team at a glance. Toggle between **Cards View** and **List View** (layout preference persists), complete with colored monogram avatars, shortened model badges, auto-wrapping normalized tags (shared 512-character budget per member), and one-click `私聊 ↗` direct chat buttons.
 
-![Parallel multi-executor dispatch and inline execution cards](docs/screenshots/orch-parallel-dispatch.png)
+![Executors board in Cards View](docs/screenshots/orch-board-cards.png)
 
-### Executors Board, Custom Colored Tags & Activity Timeline
+![Executors board in List View](docs/screenshots/orch-board-list.png)
 
-Switch to the **Executors** tab (`对话 / 轨迹 / 执行者`) to inspect every member's live state, current public task, up to 4 custom colored tags, and a filterable reverse-chronological activity timeline.
+### Activity Timeline with Collapsible Tag Diffs
 
-![Executors board with custom colored tags and activity timeline](docs/screenshots/orch-board-timeline.png)
+Scroll below the board to inspect a reverse-chronological timeline (last 1,000 events) with per-executor filter pills and collapsible earlier tag diffs (`<del>` strikethrough comparison).
 
-### Direct Executor Chat
+![Activity timeline with collapsible earlier tag diffs](docs/screenshots/orch-timeline-diff.png)
 
-Click any active executor card to jump straight into its persistent native session, give targeted follow-up instructions directly, and return to the orchestrator thread without polluting Planner context.
+### 3-Tab Inline Execution Cards & 3-Menu Composer Bar
 
-![Direct executor chat in an independent persistent session](docs/screenshots/orch-direct-chat.png)
+Inside the main conversation, delegated work streams into compact inline execution cards with colored avatars and a 3-tab detail view (**Deliverable / Steps / Dispatch**; auto-scrolls to the last failing step on errors). The bottom composer bar splits cleanly into three isolated triggers: **Planner Model**, **Executors Team**, and **Settings & Usage**.
 
-### Dual-Model Control Popover & Per-Role Usage
+![Redesigned 3-tab inline execution card and 3-menu composer bar](docs/screenshots/orch-inline-card.png)
 
-Configure Planner and Executor models, reasoning efforts, model pools, Planner tool permissions (Read-Only vs. Full), and live per-role token & cache curves right from the composer bar.
+### Direct Executor Chat & Sibling Switcher
 
-![Orchestrator dual-model control popover and per-role usage](docs/screenshots/orch-mode-popover.png)
+Click any executor card or inline chat button to jump directly into its independent native persistent session. Use the top breadcrumb switcher to hop between all sibling executors in the team without leaving direct chat.
+
+![Direct executor chat with sibling executor switcher](docs/screenshots/orch-direct-switch.png)
+
+### Quick Team Roster Menu & Session Settings / Usage Curve
+
+Open the **Executors** trigger for quick roster actions (open direct chat, stop running tasks, switch models, add members), or open the **Settings** trigger to configure model pools, Planner tool permission (**Read-Only** vs. **Full**), and live per-role Token & Cache growth charts.
+
+![Quick team roster menu from the bottom composer bar](docs/screenshots/orch-team-menu.png)
+
+![Session settings and live per-role token and cache usage curve](docs/screenshots/orch-settings-menu.png)
 
 ## Highlights
 
-- **Planner + parallel multi-executor teams.** Start with a simple 1:1 setup or spin up named teams in plain language (e.g., *Architect*, *Developer*, *QA*). Assign independent models and reasoning efforts per member, and rename, retire, or restore slots at any time.
-- **Live Executors board, tags & timeline.** Dedicated **Chat / Trace / Executors** tabs separate team overview from management settings, with per-member task tracking, custom colored tags, searchable model/effort pickers, and a filterable 1,000-event timeline.
-- **Direct executor chat.** Open any executor's native persistent session directly from its board card or inline card for hands-on steering, while keeping direct-chat private notes isolated from Planner.
-- **Unified `mem` surface & strict evidence isolation.** Both native roles share a single `mem` tool (`save`, `load`, `recent`, `search`, `read`) for durable working notes and paged history/evidence lookup (`p:N` for own session events, `x:N` for delegated steps). Planner has read-only access to delegated task evidence and task notes, never private direct-chat notes or hidden reasoning.
-- **Prompt-cache-friendly working sets & small-window bootstrap.** Verified working-set prefixes persist across executor resumes and restarts to preserve upstream prompt cache. Under budget pressure (e.g., switching 131K ↔ 32K), Orch bootstraps a bounded local working set instead of blindly summarizing the entire prefix, while keeping manual `/compact` available.
-- **Unified dispatch, soft wait deadlines & foreground join.** `orch_work` submits mailbox jobs uniformly; `orch_wait` supports `any`, `all`, `target`, `poll`, and `cancel` with a monotonic soft deadline (`timeout_ms`, default 60s), and unfinished foreground work automatically joins at the Planner turn boundary.
-- **Safe native Web session forking.** Forked sessions inherit the configured team roster, tasks, and completed context at exact verified history checkpoints — never copying live processes, active jobs, approvals, notification queues, or ACP resume keys.
-- **On-demand skills & live model switching.** `skillMode: on-demand` searches and loads skills only when needed instead of inflating every prompt; native models switch smoothly at safe step boundaries without resetting session memory.
-- **Companion Antigravity ACP 0.3 adapter.** `dsh-antigravity-acp` exposes official Antigravity CLI models through a single unified DSH route for both normal chat and Orch roles, with warm session parking (`warmSessionMs`), MCP listener identity rotation, fork history paging (`acp_fork_history`), and automatic compaction guards.
+- **Planner + parallel multi-executor teams (up to 12 members).** Start 1:1 or spin up named teams in plain language, assign different models and reasoning efforts per member, and rename, retire, or restore slots at any time.
+- **Redesigned Orch Web UI.** Three isolated composer menus (**Planner / Executors / Settings & Usage**), 3-tab inline execution cards (**Deliverable / Steps / Dispatch**), Cards/List board toggle with colored monogram avatars, filterable timeline with collapsible tag diffs, and a sibling executor switcher inside direct chat.
+- **Non-blocking dispatch & automatic inbox wake-up.** `orch_work` returns immediately for both 1:1 and 1:N teams without forcing a full join. When executors finish, idle Planners are woken automatically through DSH's native inbox, while busy Planners receive batched ready handoffs at the next reasoning step. Auto-continuing Goals wait quietly at turn boundaries without burning model calls.
+- **Live user followups & intent priority.** Sending a message while Planner is running injects into the next reasoning step natively and interrupts only optional `orch_wait` calls (`interrupted: true`) without cancelling running executors or in-flight LLM requests. Planner distinguishes questions, discussion, and course-corrections before delegating.
+- **Flexible auto-wrapping board tags.** Each executor shares a 512-character tag display budget (no rigid 4-tag / 24-char limit), supporting comparison symbols, wrapping, whitespace normalization, and deduplication.
+- **Direct executor chat with strict privacy isolation.** Jump straight into any executor's persistent native session for hands-on steering. Direct-chat private notes stay isolated from Planner, while delegated task notes and evidence remain read-only accessible to Planner.
+- **Unified `mem` surface & prompt-cache-friendly working sets.** Both native roles share one `mem` tool (`save`, `load`, `recent`, `search`, `read`) for durable working notes and paged history lookup (`p:N` own events, `x:N` delegated evidence). Verified working-set prefixes persist across executor resumes and restarts, and small-window switches (e.g., 131K ↔ 32K) bootstrap locally under pressure instead of blindly summarizing the whole prefix.
+- **Safe native Web session forking.** Forked sessions inherit team roster, tasks, and completed context at exact verified history checkpoints — never copying live processes, active jobs, approvals, notification queues, or ACP resume keys.
+- **On-demand skills & live model switching.** `skillMode: on-demand` searches and loads skills only when needed; native models switch smoothly at safe step boundaries without resetting memory.
+- **Companion Antigravity ACP 0.3 adapter (`dsh-antigravity-acp`).** Unifies normal chat and both Orch roles under a single `antigravity-acp` route with warm session parking (`warmSessionMs`), MCP listener identity rotation, fork history paging (`acp_fork_history`), and automatic compaction guards.
 
 ## Compatibility
 
@@ -61,7 +72,7 @@ Download the latest release archive (`acp-orch-<version>.zip`) from [GitHub Rele
 ### Via DSH UI (Recommended)
 
 1. Open **Plugins → Add Plugin** in DeepSeek Harness.
-2. Enter the absolute path to `dsh-orch-mode-<version>.tgz` and install. *(This alone is sufficient for all native DSH models.)*
+2. Enter the absolute path to `dsh-orch-mode-<version>.tgz` and install. *(Sufficient for all native DSH models.)*
 3. *(Optional)* To use Antigravity ACP models in normal chat or Orch, install `dsh-antigravity-acp-<version>.tgz` the same way.
 4. When upgrading an existing installation, remove the previous version via Plugin Manager first (keep your session files), install the new `.tgz`, and restart DSH if the running version in settings looks stale.
 
@@ -79,23 +90,23 @@ For detailed Chinese setup notes and SHA-256 verification, see [INSTALL.zh-CN.md
 
 Pick **Orchestrator** from the session mode selector (next to Standard Mode). Standard DSH modes such as `/plan` and `/goal` work natively inside Orchestrator sessions.
 
-### 1:1 or Multi-Executor Workflows
+### Common Workflows
 
-- **1:1 mode (default):** Just describe your task — Planner inspects or clarifies requirements, delegates implementation to the default Executor via `orch_work`, waits via `orch_wait`, and reviews the result.
+- **1:1 or async team dispatch:** Describe your goal — Planner delegates via `orch_work` (non-blocking), continues working or rests until executors finish, and automatically wakes via native inbox when handoffs arrive.
 - **Spin up a team in plain language:**
   > Create three executors: Architect, Developer, and QA. Use GPT-6.3 for Architect and keep the current executor model for the others.
-- **Maintain board tags dynamically:**
-  > Track each executor's progress with tags: mark Architect with a purple "Needs Decision" tag when blocked on design, Developer with the active module name, and QA with an orange "Pass 3/5" tag.
+- **Track progress with board tags:**
+  > Maintain each executor's tags as work progresses — mark Architect with purple "Needs Decision" when blocked on design, Developer with the active module, and QA with orange "Pass 3/5".
 - **Rename, retire, or restore members:**
   > Rename executor Blue to Sky / Retire executor Sky / Restore executor Sky.
-- **Direct chat:** Open the **Executors** tab (or click the open-chat button on an inline execution card) to talk directly to any executor with an active session.
+- **Direct chat & sibling switching:** Open the **Executors** tab (or click `私聊 ↗` on any card) to chat directly with an executor, and switch between sibling executors using the top breadcrumb dropdown.
 
 ### Native Orch Tools
 
 | Tool | Role | Purpose |
 |---|---|---|
-| `orch_work` | Planner | Submit a delegated job to the default or a named executor (`executor`, `instruction`, `task` public title, optional `background`) |
-| `orch_wait` | Planner | Wait for or inspect mailbox jobs (`any`, `all`, `target`, `poll`, `cancel`) with optional soft deadline `timeout_ms` (default `60000`, range `1–600000`) |
+| `orch_work` | Planner | Non-blocking dispatch to the default or a named executor (`executor`, `instruction`, public `task` title, optional silent `background`) |
+| `orch_wait` | Planner | Explicitly wait, poll, cancel, or collect unread results (`any`, `all`, `target`, `poll`, `cancel`) with optional soft deadline `timeout_ms` (default `60000`, range `1–600000`; interrupts cleanly on live user input) |
 | `orch_manage` | Planner | Manage team roster (`list` incl. `archived: true`, `add`, `rename`, `remove`, `restore`), switch member models/efforts, and update board `tag` / `task` annotations |
 | `mem` | Planner & Executor | Unified native memory: `save` / `load` durable working note (up to 3,200 chars), `recent` / `search` / `read` visible session events (`p:N`) and delegated evidence (`x:N`, Planner read-only via `executor`) |
 | `acp_fork_history` | ACP route | Read-only paged reader (`index`, UTF-16 `offset`) over inherited human/assistant text after a DSH Web fork (when admitted by DSH) |
@@ -104,7 +115,7 @@ Pick **Orchestrator** from the session mode selector (next to Standard Mode). St
 
 ### Orch Configuration
 
-Most Orch settings (Planner/Executor models, reasoning efforts, model pools, Planner read-only vs. full tool permission, and team roster) are edited live from the bottom **Orchestrator** popover or the **Executors → Manage** view.
+Planner/Executor models, reasoning efforts, model pools, Planner tool permission (**Read-Only** vs. **Full**), and team roster are configured live from the three bottom composer menus or the **Executors → Manage** view.
 
 To customize `skillMode` (`on-demand` | `native` | `off`, default `on-demand`) in your profile's `cordis.patch.yml`:
 
@@ -121,13 +132,13 @@ To customize `skillMode` (`on-demand` | `native` | `off`, default `on-demand`) i
 
 ![Antigravity ACP settings panel](docs/screenshots/acp-settings.png)
 
-1. Install the official Antigravity CLI (`agy`) and sign in on the DSH host using the same `HOME`, `appDataDir`, and `geminiDir`:
+1. Install the official Antigravity CLI (`agy`) and sign in on the DSH host using matching `HOME`, `appDataDir`, and `geminiDir`:
 
 ```sh
 agy acp --login --app-data-dir agy-acp-probe --gemini-dir .gemini
 ```
 
-2. Open **Settings → Antigravity ACP** to verify the live plugin version, inspect auto-discovered CLI path (or save a custom `agyPath`), copy the login command, or query CLI usage on demand.
+2. Open **Settings → Antigravity ACP** to verify the live plugin version, inspect auto-discovered CLI path (or save a custom `agyPath`), copy the host-specific login command, and view remaining **Gemini** / **Claude & GPT** quotas with local reset countdowns. The composer bar can also show live quota percentages (default), bars, or stay hidden — click to refresh (on-demand 5-minute cache, zero background polling). Image attachments verify actual file magic bytes (`WebP`, `PNG`, `JPEG`, `GIF`, `BMP`), including WebP screenshots labeled PNG.
 3. Select `antigravity-acp` and any CLI-advertised model in normal chat or either Orch role. Since `0.2.0`, normal chat and Orch share one unified route.
 
 | Config Key | Meaning | Default |
@@ -155,7 +166,7 @@ YAML example (`cordis.patch.yml`):
 
 ## Notes
 
-- **Planner permissions:** Planner is read-only by default. Switching to **Full** in the Orch popover enables shell and edit tools within DSH's own sandbox and approval rules.
+- **Planner permissions:** Planner is read-only by default. Switching to **Full** in the Settings menu enables shell and edit tools within DSH's own sandbox and approval rules.
 - **Privacy boundaries:** Task notes saved during delegated work are readable by Planner; notes saved during direct human-executor chat stay private. Never embed secrets in shell commands or task notes.
 - **ACP credentials:** Never copy CLI authentication directories between machines; sign in directly on each host.
 - **Context & compaction:** Native ordinary API models use verified local working sets and keep `/compact` available. On ACP routes, the official CLI owns context management and stock automatic compaction is guarded from firing against ACP.
@@ -164,7 +175,7 @@ YAML example (`cordis.patch.yml`):
 
 | Path | Description |
 |---|---|
-| [`packages/dsh-orch-mode`](packages/dsh-orch-mode) | Orchestrator mode plugin (host runtime, team board, unified `mem`, Web UI client) — [package README](packages/dsh-orch-mode/README.md) |
+| [`packages/dsh-orch-mode`](packages/dsh-orch-mode) | Orchestrator mode plugin (host runtime, team board, unified `mem`, redesigned Web UI client) — [package README](packages/dsh-orch-mode/README.md) |
 | [`packages/dsh-antigravity-acp`](packages/dsh-antigravity-acp) | Official Antigravity ACP 0.3 session adapter — [package README](packages/dsh-antigravity-acp/README.md) |
 | [`docs/releases`](docs/releases) | Detailed release notes per version |
 | [`INSTALL.zh-CN.md`](INSTALL.zh-CN.md) | Detailed Chinese installation & troubleshooting guide |
@@ -175,7 +186,7 @@ YAML example (`cordis.patch.yml`):
 Requires Node `>=24.22.3` and DeepSeek Harness `0.3.0-rc.1` dev dependencies.
 
 ```bash
-# Run full unit test suite across both packages (238 tests)
+# Run full unit test suite across both packages
 npm test
 
 # Syntax-check client bundle & run DSH 0.3 host compatibility check
