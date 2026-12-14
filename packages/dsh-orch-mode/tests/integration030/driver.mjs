@@ -34,7 +34,13 @@ class Mock extends LlmAdapter {
     const tools = req.tools?.map(t => t.name) ?? []
     const previous = req.messages.filter(m => m.role === 'tool').at(-1)
     const last = JSON.stringify(previous?.content ?? []).slice(0, 1200)
-    const guidance = JSON.stringify([req.systemPrompt,req.system,req.messages]).includes('The executor board is for the user')
+    const envelope = JSON.stringify([req.systemPrompt,req.system,req.messages])
+    const guidance = envelope.includes('The executor board is for the user')
+    assert.equal(envelope.includes('Address the latest human intent first'),req.sessionId===parent,'conversation priority is Planner-only')
+    if(req.sessionId===parent) {
+      assert.ok(envelope.indexOf('Address the latest human intent first')<envelope.indexOf('Delegation is event-driven'))
+      assert.ok(envelope.includes('report first') && envelope.includes('without a ritual acknowledgement'))
+    }
     assert.equal(guidance,req.sessionId===parent,'progress guidance must reach the planner only')
     assert.ok(tools.includes('mem') && !tools.includes('context') && !tools.includes('orch_memory'))
     if (req.sessionId === parent) {

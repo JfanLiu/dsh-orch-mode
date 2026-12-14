@@ -1,6 +1,6 @@
 {
   "name": "dsh-orch-mode",
-  "version": "0.2.0-dev.26",
+  "version": "0.2.0-dev.27",
   "description": "Pure two-model Orchestrator mode for DeepSeek Harness with standard DSH modes and external route support",
   "type": "module",
   "license": "MIT",
