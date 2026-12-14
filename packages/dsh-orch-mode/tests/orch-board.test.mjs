@@ -36,7 +36,27 @@ test('reject external, missing and ambiguous models before selecting any slot',(
   assert.equal(team.list(s,{}).length,4)
 })
 
-import {setTags,runState} from '../src/orch-board.js'
+import {setTags,runState,cleanTags} from '../src/orch-board.js'
+
+test('public labels retain comparisons, normalize whitespace and deduplicate without rejecting other members',()=>{
+  const {db,team}=fixture(),s=session(exact)
+  const long='🟢'.repeat(48)+' 速度 > 120%'
+  const tags=[{text:'  误差\n<\t1% '},{text:'误差 < 1%',color:'GREEN'},{text:'\u202e'},{text:long},...['A','B','C'].map(text=>({text}))]
+  team.add(s,{},[{...entries[0],tags},entries[1]])
+  const expected=[{text:'误差 < 1%',color:'green'},...[long,'A','B','C'].map(text=>({text,color:'blue'}))]
+  assert.deepEqual(team.list(s,{})[0].tags,expected)
+  const changes=setTags(db,[{name:entries[0].name,tags:[{text:'done'}]},{name:entries[1].name,tags}])
+  assert.equal(changes[0].tags[0].text,'done');assert.deepEqual(changes[1].tags,expected)
+})
+
+test('oversized labels abbreviate visibly and remain stable on replay',()=>{
+  for(const input of [[{text:'🚀'.repeat(2000)}],Array.from({length:500},(_,i)=>({text:String(i)}))]) {
+    const labels=cleanTags(input)
+    assert.ok(labels.at(-1).text.endsWith('…'))
+    assert.ok(labels.every(({text})=>text.isWellFormed()))
+    assert.deepEqual(cleanTags(labels),labels)
+  }
+})
 test('member annotations are independent from runtime, atomic and clearable',()=>{
   const {db,team,busy}=fixture(),s=session(exact)
   team.add(s,{},entries)
@@ -45,8 +65,8 @@ test('member annotations are independent from runtime, atomic and clearable',()=
   setTags(db,[change(first,[{text:'3/5',color:'amber'}])])
   const before=team.list(s,{},true)[0]
   assert.equal(before.status,'running');assert.equal(before.tags[0].text,'3/5')
-  assert.throws(()=>setTags(db,[change(first,[]),change(entries[1].name,[{text:'<script>'}])]))
-  assert.throws(()=>setTags(db,[change(first,[{text:'x'.repeat(25)}])]))
+  assert.throws(()=>setTags(db,[change(first,[]),change(entries[1].name,[{text:42}])]))
+  setTags(db,[change(first,[{text:' \n\t '}])])
   assert.throws(()=>setTags(db,[change('unknown',[])]))
   assert.deepEqual(team.list(s,{},true)[0],before)
   setTags(db,[change(first,[])])

@@ -2712,7 +2712,8 @@ window.__ModuleLoader__.load({
 .dshOrchEventTask{font-size:14px}
 @container (max-width:560px){.dshOrchEvent{grid-template-columns:minmax(0,1fr)}.dshOrchFilters{gap:3px}.dshOrchFilters button{padding:4px 7px}.dshOrchEventBody{gap:5px 8px}}
 .dshOrchTag,.dshOrchStatus{font-size:13px;font-weight:600;color:color-mix(in srgb,var(--tone) 46%,var(--dsw-alias-label-primary))}
-.dshOrchTag{border-radius:6px;padding:2px 8px;background:color-mix(in srgb,var(--tone) 19%,transparent);border-inline-start:3px solid var(--tone)}
+.dshOrchTags,.dshOrchEventBody{min-width:0;max-width:100%}
+.dshOrchTag{box-sizing:border-box;max-width:100%;white-space:normal;overflow-wrap:anywhere;unicode-bidi:isolate;border-radius:6px;padding:2px 8px;background:color-mix(in srgb,var(--tone) 19%,transparent);border-inline-start:3px solid var(--tone)}
 .dshOrchStatus{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .dshOrchStatus:before{content:'';width:7px;height:7px;border-radius:50%;background:var(--tone)}
 .dshOrchBoardMeta,.dshOrchBoardFoot,.dshOrchMember summary{font-size:12px;color:var(--dsw-alias-label-secondary)}

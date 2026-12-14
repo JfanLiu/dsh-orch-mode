@@ -91,7 +91,7 @@ export function apply(ctx, config = {}) {
       executors: {type:'array',items:{type:'object',properties:{
         name:{type:'string',required:true},duty:{type:'string'},model:{type:'string',description:'Native model ID. Omit to inherit.'},
         task:{type:'string',description:'Latest public task title, up to 48 characters; separate from tags.'},
-        tags:{type:'array',description:'Up to 4 short labels, 24 characters each.',items:{type:'object',properties:{
+        tags:{type:'array',description:'Concise public labels. Comparisons are fine. Whitespace and duplicates are normalized; oversized sets are abbreviated. [] clears.',items:{type:'object',properties:{
           text:{type:'string',required:true},color:{type:'string',enum:tagColors},
         },additionalProperties:false}},
       },additionalProperties:false}},
