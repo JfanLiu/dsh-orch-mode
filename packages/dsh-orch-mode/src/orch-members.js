@@ -1,4 +1,4 @@
-import { MAIN, roster, slotKey, memberOf, planAdd, validateRoster, authorize, invalid } from './orch-team.js'
+import { MAIN, roster, slotKey, memberOf, planAdd, validateRoster, authorize, authorizeEdit, invalid } from './orch-team.js'
 import { cleanTags, cleanTask, saveAnnotations, runState } from './orch-board.js'
 import { executorRoute } from './orch-executor.js'
 
@@ -37,7 +37,7 @@ function requestedModels(text,entries,models) {
   return result
 }
 
-export function createMembers({ storeFor, open, catalog, selection, busy, select, controlsFor }) {
+export function createMembers({ storeFor, open, catalog, selection, busy, select, controlsFor, release }) {
   const key = (session, member) => slotKey(session.id,member.id)
   const dbFor = (session, member) => member.id === MAIN ? storeFor(session) : open(key(session,member))
   const rows = session => roster(storeFor(session))
@@ -88,7 +88,31 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
     })
     saveAnnotations(db,{...prev,members,grantSeq})
   }
-  function edit(session,agent,payload) {
+  function manageEdit(session,agent,{action,executor,new_name}) {
+    if(typeof executor!=='string' || !executor.trim()) throw invalid('Specify the existing executor name.')
+    if(action!=='rename' && new_name) throw invalid('Only rename takes new_name.')
+    const main=storeFor(session), prior=main.team()??{}
+    let member
+    if(action==='restore') {
+      const matches=(prior.retired??[]).filter(m=>m.id!==MAIN && prior.archived?.includes(m.id) &&
+        (m.id===executor || m.name.normalize('NFKC').toLowerCase()===executor.normalize('NFKC').toLowerCase()))
+      if(matches.length!==1) throw invalid('Use list with archived=true, then specify one archived name or its archive ID.')
+      member=matches[0]
+      const lastEdit=authorizeEdit(session,main,action,{...member,name:executor},new_name)
+      if(busy.has(key(session,member)) || (rows(session).length===1 && busy.has(session.id))) throw invalid('Wait for this executor to finish.')
+      const {retiredAt,...active}=member
+      const members=validateRoster([...rows(session),active])
+      main.saveTeam({...prior,members,lastEdit,archived:prior.archived.filter(id=>id!==member.id),retired:prior.retired.filter(m=>m.id!==member.id)})
+    } else {
+      member=memberOf(main,executor)
+      const lastEdit=authorizeEdit(session,main,action,member,new_name)
+      // Never forward arbitrary UI payload fields from the planner.
+      edit(session,agent,{action,executor:member.id,name:new_name},lastEdit)
+    }
+    return {action,executor:member.name,...(action==='rename'?{new_name}:{archived:action==='remove'}),
+      executors:rows(session).map(({name,duty,tags,task})=>({name,duty,tags,task}))}
+  }
+  function edit(session,agent,payload,lastEdit) {
     if (payload.action==='add') return add(session,agent,[payload],false,true)
     const main=storeFor(session), m=memberOf(main,payload.executor), db=dbFor(session,m), id=key(session,m)
     if (payload.action==='select') {
@@ -100,12 +124,14 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
     }
     if (db.receipt?.() && !db.receipt().read) throw invalid('Collect the pending result first with orch_wait.')
     if (busy.has(id)) throw invalid('Wait for this executor to finish.')
-    const prior=main.team() ?? {}, members=rows(session)
+    const prior={...main.team(),...(lastEdit && {lastEdit})}, members=rows(session)
     if (payload.action==='rename') {
       main.saveTeam({...prior,members:validateRoster(members.map(x=>x.id===m.id?{...m,name:payload.name,duty:payload.duty??m.duty}:x))})
     } else if (payload.action==='remove' && m.id!==MAIN) {
-      main.saveTeam({...prior,members:members.filter(x=>x.id!==m.id),archived:[...(prior.archived??[]),m.id]})
+      main.saveTeam({...prior,members:members.filter(x=>x.id!==m.id),archived:[...(prior.archived??[]),m.id],
+        retired:[...(prior.retired??[]),{...m,retiredAt:Date.now()}]})
+      release?.(id)
     } else throw invalid('Unknown executor action or protected main executor.')
   }
-  return { list,add,edit,dbFor,owner,key,rows }
+  return { list,add,edit,manageEdit,dbFor,owner,key,rows }
 }

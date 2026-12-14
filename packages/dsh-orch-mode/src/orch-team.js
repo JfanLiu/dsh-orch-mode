@@ -59,6 +59,43 @@ export function updateGrant(db,event) {
   const m=text.match(/^(?:请|我)?(?:本会话|本次会话|当前会话)(?:中)?[ ,]*(?:授权|允许)(?:你|Planner)?(?:按需|自行|自主){1,2}(?:创建|扩展|添加)(?:执行者)?[ ,]*(?:总数|总共)?(?:最多|上限为?)\s*([一二三四五六七八九十两]{1,2}|\d{1,2})\s*(?:个|名|位)?(?:执行者)?[。.!！]?$/i)
   if (m && number(m[1])>0 && number(m[1])<=MAX_TEAM) db.saveTeam({...db.team(),max:number(m[1])})
 }
+// Only a direct instruction in this live turn can authorize a roster edit.
+// A creation grant, inherited request, executor answer or tool output cannot.
+export function authorizeEdit(session, db, action, member, name) {
+  const deny=()=>{throw invalid('Ask the user to specify the exact names, e.g. 把执行者 Red 改名为 Blue, 回收执行者 Red or 恢复执行者 Red. Use separate sentences for multiple edits.')}
+  let event
+  for(let i=session.seq-1;i>=(session.inheritedEventCount??0);i--) {
+    const e=session.eventAt(i)
+    if(e?.type==='turn/end') break
+    if(e?.type==='user/message' && e.data.source?.kind==='user') {event=e;break}
+  }
+  if(!event || !['rename','remove','restore'].includes(action)) return deny()
+  const request=wording(event)
+  if(/[?？`]|不要|别删|保留|取消|撤销|假如|如果|示例|举例|解释|除非|暂不|先不|\b(?:not|never|unless|if|example|instead|cancel)\b/i.test(request)) return deny()
+  const literal=s=>s.normalize('NFKC').replace(/[.*+?^${}()|[\]\\]/g,'\\$&')
+  const quoted=s=>`(?:${literal(s)}|“${literal(s)}”|「${literal(s)}」|"${literal(s)}"|'${literal(s)}')`
+  const old=quoted(member.name), prefix='(?:执行者|执行器|执行模型|executor\\b)?\\s*'
+  const target=prefix+old
+  let pattern
+  if(action==='rename') {
+    if(typeof name!=='string' || !name.trim() || name.length>40) throw invalid('Supply new_name for rename.')
+    const next=quoted(name)
+    pattern=`(?:(?:把|将)?\\s*${target}\\s*(?:(?:重命名|改名|更名|改名字|修改名称|名字改|名称改)(?:为|成|叫)?|改为|改成|改叫)\\s*${next}|(?:重命名|改名|更名)\\s*${target}\\s*(?:为|成|叫)\\s*${next}|rename\\s+${target}\\s+to\\s+${next})`
+  } else {
+    const verbs=action==='restore'?'恢复|还原|找回|召回|重新启用|restore\\s+':'删除|删掉|移除|去掉|归档|回收|remove\\s+|delete\\s+|recycle\\s+'
+    pattern=`(?:(?:${verbs})\\s*${target}|(?:把|将)\\s*${target}\\s*(?:${verbs}))`
+  }
+  const matches=new RegExp(`^(?:(?:请|麻烦|帮我|给我|现在|再|然后|并|please\\s+)\\s*)*${pattern}[。!！]?$`,'iu')
+  const clauses=request.split(/[;。\n,]/).map(s=>s.trim()).filter(Boolean)
+  if(!clauses.some(s=>matches.test(s)) || clauses.some(s=>!matches.test(s) &&
+      !/^(?:请|麻烦|帮我|给我|现在|再|然后|并|please\s+)*(?:删除|删掉|移除|去掉|归档|回收|恢复|还原|找回|召回|重新启用|重命名|更名|改名|(?:把|将).+(?:改名|重命名|回收|移除|删除)|(?:rename|remove|delete|recycle|restore)\s+)/i.test(s))) return deny()
+  const previous=db.team()?.lastEdit
+  const used=previous?.seq===event.seq ? previous.used : []
+  const key=JSON.stringify([action,member.id])
+  if(used.includes(key)) return deny()
+  return {seq:event.seq,used:[...used,key]}
+}
+
 export function authorize(session, db, entries) {
   if (!Array.isArray(entries) || !entries.length) throw invalid('Specify executors.')
   let event

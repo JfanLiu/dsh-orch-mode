@@ -34,6 +34,7 @@ class Mock extends LlmAdapter {
     assert.equal(guidance,req.sessionId===parent,'progress guidance must reach the planner only')
     assert.ok(tools.includes('mem') && !tools.includes('context') && !tools.includes('orch_memory'))
     if (req.sessionId === parent) {
+      if(this.plannerCalls===24 && req.messages.at(-1)?.source?.kind==='orch-execution') return say('Red stopped')
       // Additional wait/inspect steps leave the original scenario numbering intact.
       const prior=previous?.toolCallId
       if(prior==='work-0' || prior==='work-2') {
@@ -65,6 +66,13 @@ class Mock extends LlmAdapter {
       assert.ok(tools.includes('orch_work'), 'missing planner tools')
       assert.equal(tools.includes('bash') || tools.includes('pwsh'), n >= 2, 'unexpected shell exposure for planner policy')
       assert.ok(!asText(req).includes(secret), 'the planner received raw shell evidence')
+      if (n===22) return call('rename-blue','orch_manage',{action:'rename',executor:'Blue',new_name:'Sky'})
+      if (n===23) {assert.ok(last.includes('Sky') && !previous.isError,last);return say('renamed')}
+      if (n===24) return call('recycle-sky','orch_manage',{action:'remove',executor:'Sky'})
+      if (n===25) {assert.equal(JSON.parse(previous.content[0].text).archived,true,last);return call('list-archive','orch_manage',{action:'list',archived:true})}
+      if (n===26) {assert.equal(JSON.parse(previous.content[0].text).archived[0].name,'Sky');return say('retired')}
+      if (n===27) return call('restore-sky','orch_manage',{action:'restore',executor:'Sky'})
+      if (n===28) {assert.equal(JSON.parse(previous.content[0].text).archived,false,last);return say('restored')}
       if (n===20) return call('foreground-red','orch_work',{executor:'Red',instruction:'RED_CHECK'})
       if (n===21) {assert.ok(last.includes('running'),last);return say('Stopping early again')}
       if (n===16) return call('detached','orch_work',{executor:'Red',background:true,instruction:'BACKGROUND_CHECK'})
@@ -445,6 +453,20 @@ async function run(ctx, adapter) {
   const stopped=await adapter.host.wait(agent,'target',AbortSignal.timeout(3000),'check-stop','Red')
   assert.equal(stopped.results[0].status,'aborted')
   console.log('ORCH_JOIN_STOP_OK')
+  adapter.host.stopping=stopping
+  const editRoster=async text=>{
+    agent.followup(createUserMessage({content:[say(text)],source:{kind:'user'}}))
+    await agent.whenIdle()
+    if(adapter.failures.length) throw adapter.failures[0]
+    return (await adapter.host.rpc('orch/board',{sessionId:parent})).value.executors
+  }
+  assert.equal((await editRoster('把执行者 Blue 改名为 Sky')).find(m=>m.name==='Sky').childId,blue.childId)
+  assert.equal((await editRoster('回收执行者 Sky')).length,2)
+  const restored=(await editRoster('恢复执行者 Sky')).find(m=>m.name==='Sky')
+  assert.equal(restored.id,blue.id);assert.equal(restored.childId,blue.childId)
+  assert.equal(restored.model,blue.model);assert.deepEqual(restored.tags,blue.tags)
+  assert.equal((await adapter.host.manage(agent,{action:'list',archived:true})).archived.length,0)
+  console.log('ORCH_RECYCLE_RESTORE_OK')
   await ctx.sessions.flush(agent.session)
   console.log('ORCH_NATIVE_TWO_TURNS_OK')
 }

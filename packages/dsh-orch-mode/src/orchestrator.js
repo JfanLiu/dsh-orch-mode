@@ -80,9 +80,12 @@ export function apply(ctx, config = {}) {
   })
   ctx.tools.register(defineTool({
     name: 'orch_manage',
-    description: 'List executors/models, elapsed time, call counts and last tool phase without consuming results; create only on explicit human request (omit unspecified models). Tag existing executors freely with visible progress, milestones or blockers as work evolves. tag replaces only supplied fields: tags ([] clears), task (latest public title; empty clears). Keep labels current on handoff. Tags are annotations, not runtime state. Do not include secrets.',
+    description: 'List executors/models, elapsed time, call counts and last tool phase without consuming results; create only on explicit human request (omit unspecified models). On explicit user instruction naming the member, rename (executor + new_name, preserves session) or remove (回收: frees slot, archives without erasing history; main cannot be removed), or restore a retired executor by name or archive ID. One edit per call. Collect pending work first. Tag existing executors freely with visible progress, milestones or blockers as work evolves. tag replaces only supplied fields: tags ([] clears), task (latest public title; empty clears). Keep labels current on handoff. Tags are annotations, not runtime state. Do not include secrets.',
     parameters: {
-      action: {type:'string',enum:['list','create','tag'],required:true},
+      action: {type:'string',enum:['list','create','tag','rename','remove','restore'],required:true},
+      archived: {type:'boolean',description:'list only: true lists retired executors instead of active ones.'},
+      executor: {type:'string',description:'rename/remove: current name. restore: archived name or ID from list.'},
+      new_name: {type:'string',description:'rename: exact new name requested by the user.'},
       executors: {type:'array',items:{type:'object',properties:{
         name:{type:'string',required:true},duty:{type:'string'},model:{type:'string',description:'Native model ID. Omit to inherit.'},
         task:{type:'string',description:'Latest public task title, up to 48 characters; separate from tags.'},

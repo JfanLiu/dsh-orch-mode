@@ -1,5 +1,9 @@
 # Orch mode for DeepSeek Harness
 
+## 0.2.0-dev.22 · 执行者回收
+
+`orch_manage` 在用户明确指定名称时支持 `rename`（`executor` + `new_name`）、`remove`（回收）和 `restore`（恢复）。例如“把执行者 Blue 改名为 Sky”、“回收执行者 Sky”、“恢复执行者 Sky”。使用 `list` 加 `archived:true` 查询可恢复名称和 ID。回收释放团队名额，不删除子会话、配置和笔记；同名冲突先改名。主位不能回收，运行中及未收取结果的成员须先完成并收取。升级前只保存匿名槽位 ID 的旧归档不能按名字恢复。
+
 ## 0.2.0-dev.21 · DSH 0.3
 
 - 原生 Planner 和 Executor 只使用 `mem`。`save` 用 `text` 替换至多 3200 字符的工作笔记；`load` 读取。日常不需要逐条清理。`recent` 返回索引，`search` 以 `query` 检索，`read` 使用 `ref` 或 `range` 读取，长文本用 `offset` 续读。自己的 `p:N` 指向可见会话事件。

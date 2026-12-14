@@ -309,7 +309,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (reset) { db.bumpRouteEpoch(to); stopWorkers(session.id, to) }
   }
 
-  const team = createMembers({storeFor,open,catalog,selection,busy:sessionsBusy,select:selectExecutor,controlsFor})
+  const team = createMembers({storeFor,open,catalog,selection,busy:sessionsBusy,select:selectExecutor,controlsFor,release:key=>close(key)})
   const mailJobs=new Map(), mail=mailbox(team,mailJobs)
   const join=joinScope({mail,team,storeFor,busy:sessionsBusy,pending:mailJobs})
   async function selectPlanner(session, agent, payload, signal) {
@@ -485,16 +485,21 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     },
     async manage(agent,args) {
       const session=requireSession(agent.session)
+      if (['rename','remove','restore'].includes(args.action)) return team.manageEdit(session,agent,args)
+      if (args.action==='list' && args.archived===true) {
+        const {retired=[],archived=[]}=storeFor(session).team()??{}
+        return {archived:retired.map(({id,name,retiredAt})=>({id,name,retiredAt})),legacyWithoutMetadata:archived.length-retired.length}
+      }
       if (args.action==='tag') return {updated:setTags(storeFor(session),args.executors)}
       await directory.refresh()
       if (args.action==='create') team.add(session,agent,args.executors,args.group===true)
-      else if (args.action!=='list') throw fault('invalid-input','Expected list, create or tag')
+      else if (args.action!=='list') throw fault('invalid-input','Expected list, create, tag, rename, remove or restore')
       const now=Date.now()
       return { max:storeFor(session).team()?.max,executors:team.list(session,agent).map(member=>{
         const {name,duty,selection,busy,intervened,unread,tags,status,task,startedAt,finishedAt}=member
         const end=finishedAt ?? (busy ? now : undefined)
         const progress=startedAt && end ? {elapsed_ms:Math.max(0,end-startedAt),...team.dbFor(session,member).activity?.progress?.()} : undefined
-        return {name,duty,model:selection,busy,intervened,unread,tags,status,task,progress}
+        return {name,duty,model:selection,busy,intervened,unread,tags,status,task,progress,main:member.id===MAIN}
       }),
         models:catalog().filter(m=>!m.external).map(m=>m.id).slice(0,80) }
     },
