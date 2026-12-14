@@ -48,6 +48,7 @@ Open the **Executors** trigger for quick roster actions (open direct chat, stop 
 
 ## Highlights
 
+- **Freehand-inspired minimal harness & low management overhead.** Designed around the Bitter Lesson / Freehand philosophy: strip away brittle keyword gates, rigid multi-stage ceremonies, and bloated tool catalogs. Models use one unified `mem` tool (quiet until real budget pressure), interpret team authorization and user intent naturally from conversation, dispatch non-blockingly without mandatory joins, and switch native models on the fly with zero memory reset.
 - **Planner + parallel multi-executor teams (up to 12 members).** Start 1:1 or spin up named teams in plain language, assign different models and reasoning efforts per member, and rename, retire, or restore slots at any time.
 - **Redesigned Orch Web UI.** Three isolated composer menus (**Planner / Executors / Settings & Usage**), 3-tab inline execution cards (**Deliverable / Steps / Dispatch**), Cards/List board toggle with colored monogram avatars, filterable timeline with collapsible tag diffs, and a sibling executor switcher inside direct chat.
 - **Non-blocking dispatch & automatic inbox wake-up.** `orch_work` returns immediately for both 1:1 and 1:N teams without forcing a full join. When executors finish, idle Planners are woken automatically through DSH's native inbox, while busy Planners receive batched ready handoffs at the next reasoning step. Auto-continuing Goals wait quietly at turn boundaries without burning model calls.
