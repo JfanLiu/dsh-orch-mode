@@ -2203,10 +2203,10 @@ window.__ModuleLoader__.load({
 								})
 							]
 						}),
-						settings && react_jsx_runtime.jsxs('details', {
+						settings && react_jsx_runtime.jsxs('section', {
 							className:'dshOrchSeatStats', 'aria-label':tr('orchUsageTitle'),
 							children: [
-								el('summary',null,tr('orchSeatStats'),el('span',null,cardNumber.format(rawTotalOf(state.usage?.planner)+rawTotalOf(state.usage?.executor))+' tok'),seatIcon('down')),
+								el('div',{className:'dshOrchSeatHeading'},tr('orchSeatStats'),el('small',null,cardNumber.format(rawTotalOf(state.usage?.planner)+rawTotalOf(state.usage?.executor))+' tok')),
 								/* @__PURE__ */ (0, react_jsx_runtime.jsx)(OrchTokenChart, {
 									series: state.usageSeries,
 									plannerTotal: rawTotalOf(state.usage?.planner),
@@ -2652,7 +2652,7 @@ window.__ModuleLoader__.load({
 							text(data.task) && el('span', { className: 'dshOrchCardTask', title: data.task }, data.task)),
 						el('span', { className: 'dshOrchCardInfo' },
 							el('span', { className: 'dshOrchStepStatus', 'data-status': viewStatus }, title),
-							el('span', null, [stats[0], elapsed].filter(Boolean).join(' · '))),
+							el('span', null, [stats[0], !open && !running && Number.isFinite(meter?.tokens) && `${cardNumber.format(meter.tokens)} tok`, elapsed].filter(Boolean).join(' · '))),
 						el('span', { className: 'dshOrchCardArrow', 'aria-hidden': true })),
 					log.childId && openChat && el('button', { type: 'button', className: 'dshOrchRead dshOrchChatOpen',
 						'aria-label': t('orchChatOpen'), title: t('orchChatOpen'),
@@ -3175,16 +3175,15 @@ nav:has(+ div [data-slot="conversation.session.header.actions"] .dshOrchLineage)
 .dshOrchModeSeat .dshOrchSeatPopover{inset-inline-end:calc(-1 * var(--orch-seat-adjust,0px));width:min(338px,calc(100vw - 24px));max-height:min(72vh,580px,var(--orch-seat-space,72vh));grid-template-columns:minmax(0,1fr);padding:8px;overscroll-behavior:contain}
 .dshOrchSeatPopover[data-menu=executor]{width:min(384px,calc(100vw - 24px))}
 .dshOrchSeatPopover .dshOrchSeatGroup{min-width:0;grid-template-columns:minmax(0,1fr)}
-.dshOrchSeatHeading,.dshOrchSeatStats summary,.dshOrchMemberTools,.dshOrchMemberName,.dshOrchMemberModel,.dshOrchSeatRecord .dshOrchTeamAction{display:flex;align-items:center;gap:6px;min-width:0}
-.dshOrchSeatHeading,.dshOrchSeatStats summary{padding:8px 9px;gap:9px}
+.dshOrchSeatHeading,.dshOrchMemberTools,.dshOrchMemberName,.dshOrchMemberModel,.dshOrchSeatRecord .dshOrchTeamAction{display:flex;align-items:center;gap:6px;min-width:0}
+.dshOrchSeatHeading{padding:8px 9px;gap:9px}
 .dshOrchSeatHeading strong{font-size:14px}
-.dshOrchSeatHeading small,.dshOrchSeatStats summary span,.dshOrchMemberTotal,.dshOrchSeatColumns{font-size:12px;color:var(--dsw-alias-label-secondary)}
-.dshOrchSeatHeading>:last-child,.dshOrchSeatStats summary span{margin-inline-start:auto}
+.dshOrchSeatHeading small,.dshOrchMemberTotal,.dshOrchSeatColumns{font-size:12px;color:var(--dsw-alias-label-secondary)}
+.dshOrchSeatHeading>:last-child{margin-inline-start:auto}
 .dshOrchTeam .dshOrchSeatHeading .dshOrchTeamAction,.dshOrchSeatPopover .dshOrchAllModels,.dshOrchSeatPopover .dshOrchAddMember,.dshOrchTeamAction[data-action=chat]{color:var(--dsw-alias-brand-primary)}
 .dshOrchSeatPopover .dshOrchAllModels{justify-content:space-between}
 .dshOrchSeatPopover .dshOrchSeatStats{border-top:1px solid var(--dsw-alias-border-l1);padding-top:6px;min-width:0}
-.dshOrchSeatStats summary{cursor:pointer;list-style:none}
-.dshOrchSeatStats[open] summary svg{transform:rotate(180deg)}
+.dshOrchSeatStats .dshOrchSeatHeading{font-weight:500}
 .dshOrchSeatPopover .dshOrchSeatPolicy{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;order:-1;border-top:0;margin:0;border-bottom:1px solid var(--dsw-alias-border-l1);padding:7px 0 11px}
 .dshOrchSeatPopover>.dshOrchSeatHeading{order:-2}
 .dshOrchSeatPolicy .dshOrchSeatGroupLabel{color:inherit;font:inherit}
