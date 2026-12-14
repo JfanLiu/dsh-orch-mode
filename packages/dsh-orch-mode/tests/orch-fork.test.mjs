@@ -6,7 +6,6 @@ import { join } from 'node:path'
 import { branchJournal } from '../src/orch-fork.js'
 import { openOrchStore } from '../src/orch-store.js'
 import { createOrchContext } from '../src/orch-context.js'
-import { authorize } from '../src/orch-team.js'
 import { backgroundAllowed } from '../src/orch-join.js'
 
 function fixture(t) {
@@ -34,7 +33,7 @@ test('legacy receipt fallback cannot claim another executor, copy grants or inhe
   const db=open(s.id)
   assert.equal(db.team().members[0].name,'Red');assert.equal(db.childSessionId(),null);assert.equal(db.team().max,undefined)
   assert.equal(context.scope(s.id,'planner').execute({action:'memory'}).note,'before')
-  assert.throws(()=>authorize(session('other',events.slice(0,6),6),db,[{name:'Red'}]))
+  assert.equal(db.team().grantSeq,undefined);assert.equal(db.team().lastEdit,undefined)
   assert.equal(backgroundAllowed(session('other',events,7)),false)
 })
 

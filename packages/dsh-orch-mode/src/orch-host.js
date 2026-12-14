@@ -1,9 +1,10 @@
 import { branchJournal } from './orch-fork.js'
+import { recallTask } from './orch-memory.js'
 import { setTags, trackRun, cleanTask } from './orch-board.js'
 import { backgroundAllowed, joinScope } from './orch-join.js'
 import { mailbox } from './orch-mail.js'
 import { createMembers } from './orch-members.js'
-import { MAIN, roster, memberOf, slotKey, updateGrant } from './orch-team.js'
+import { MAIN, MAX_TEAM, roster, memberOf, slotKey } from './orch-team.js'
 import { buildCandidateQueue, classifyFailure, createPoolDefaults, healthRecord, normalizePool, validRole } from './orch-failover.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
@@ -308,7 +309,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (reset) { db.bumpRouteEpoch(to); stopWorkers(session.id, to) }
   }
 
-  const team = createMembers({storeFor,open,catalog,selection,busy:sessionsBusy,select:selectExecutor,controlsFor})
+  const team = createMembers({storeFor,open,catalog,selection,busy:sessionsBusy,select:selectExecutor,controlsFor,release:key=>close(key)})
   const mailJobs=new Map(), mail=mailbox(team,mailJobs)
   const join=joinScope({mail,team,storeFor,busy:sessionsBusy,pending:mailJobs})
   async function selectPlanner(session, agent, payload, signal) {
@@ -467,6 +468,16 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     invalidateCatalog() { directory.invalidate(); capabilities.clear() },
     allowedOperator: agent => execution.getStore() === agent,
     memory: (session, options, target) => searchBoth(requireSession(session), team.dbFor(session,memberOf(storeFor(session),target)), options),
+    taskMemory(session,args) {
+      requireSession(session)
+      if(session.header?.parentSession || !['load','recent','search','read'].includes(args.action)) throw fault('invalid-input','Read-only planner access only.')
+      const member=memberOf(storeFor(session),args.executor)
+      const db=team.dbFor(session,member)
+      if(args.action!=='load') return recallTask(db,args)
+      const child=db.childSessionId()
+      // Never fall back to the child's private or pre-upgrade notebook.
+      return child ? this.context.scope(child,'task').execute({action:'memory'}) : {ok:true,note:''}
+    },
     wait(agent,mode,signal,callId,executor,timeoutMs) { return join.wait(requireSession(agent.session),mode,signal,callId,executor,timeoutMs) },
     stopping(payload) {
       const session=payload.agent.session
@@ -474,16 +485,21 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     },
     async manage(agent,args) {
       const session=requireSession(agent.session)
+      if (['rename','remove','restore'].includes(args.action)) return team.manageEdit(session,agent,args)
+      if (args.action==='list' && args.archived===true) {
+        const {retired=[],archived=[]}=storeFor(session).team()??{}
+        return {archived:retired.map(({id,name,retiredAt})=>({id,name,retiredAt})),legacyWithoutMetadata:archived.length-retired.length}
+      }
       if (args.action==='tag') return {updated:setTags(storeFor(session),args.executors)}
       await directory.refresh()
-      if (args.action==='create') team.add(session,agent,args.executors,args.group===true)
-      else if (args.action!=='list') throw fault('invalid-input','Expected list, create or tag')
+      if (args.action==='create') team.add(session,agent,args.executors,args.group!==false)
+      else if (args.action!=='list') throw fault('invalid-input','Expected list, create, tag, rename, remove or restore')
       const now=Date.now()
-      return { max:storeFor(session).team()?.max,executors:team.list(session,agent).map(member=>{
+      return { max:MAX_TEAM,executors:team.list(session,agent).map(member=>{
         const {name,duty,selection,busy,intervened,unread,tags,status,task,startedAt,finishedAt}=member
         const end=finishedAt ?? (busy ? now : undefined)
         const progress=startedAt && end ? {elapsed_ms:Math.max(0,end-startedAt),...team.dbFor(session,member).activity?.progress?.()} : undefined
-        return {name,duty,model:selection,busy,intervened,unread,tags,status,task,progress}
+        return {name,duty,model:selection,busy,intervened,unread,tags,status,task,progress,main:member.id===MAIN}
       }),
         models:catalog().filter(m=>!m.external).map(m=>m.id).slice(0,80) }
     },
@@ -499,7 +515,6 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       if (!attached(session)) return
       join.observe(session,event)
       if (event.type === 'tool/result') mail.acknowledge(session,event.data.message)
-      if (event.type === 'user/message') updateGrant(storeFor(session),event)
       if (event.type === 'step/start') plannerRunning.add(session)
       if (event.type === 'turn/end') pendingPlanner.delete(session)
       if (['assistant/attempt', 'assistant/message', 'tool/call', 'turn/end', 'step/end'].includes(event.type)) plannerRunning.delete(session)

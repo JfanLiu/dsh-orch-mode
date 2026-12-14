@@ -4,7 +4,7 @@ import { scrub } from './orch-store.js'
 // serialize session headers, hidden reasoning, model signatures or file bytes.
 const visible = blocks => (Array.isArray(blocks) ? blocks : []).map(b => b.type==='text' ? b.text :
   ['image','file'].includes(b.type) ? `[${b.type}]` : '').filter(Boolean).join('\n')
-function record(e) {
+export function record(e) {
   const d=e?.data
   if (!d) return
   switch(e.type) {

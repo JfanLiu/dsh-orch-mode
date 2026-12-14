@@ -1,4 +1,4 @@
-import { workingSet } from './orch-working-set.js'
+import { workingSet, restoreWorkingSet } from './orch-working-set.js'
 import { history, notebook } from './orch-archive.js'
 import { managesOwnContext } from './orch-context-policy.js'
 import { createHash } from 'node:crypto'
@@ -104,12 +104,40 @@ function clip(row, chars, note, auto = false) {
 
 function createScope(key, db, hints = {}) {
   const edits = new Map(db.prepare('SELECT id, chars, note FROM edits WHERE scope=?').all(key).map(e => [e.id, e]))
-  // Only opaque ids, generated status lines and excerpt lengths may cross a
-  // detached native handle. No messages, tool text or catalog survive disposal.
-  const stamps = new Map(hints.stamps), clips = new Map(hints.clips), identities = new WeakMap()
+  // Never retain payloads across a detached native handle. A live compact
+  // prefix is valid only for an exact, append-only source on this route.
+  const clips = new Map(hints.clips), identities = new WeakMap()
+  let compact, warned = hints.warned ?? false
   let catalog = new Map(), originals = new Map(), meter = null, cache = hints.cache ?? null
   let anchor = hints.anchor, pending, routeKey = hints.routeKey, clipBudget = hints.clipBudget
   const book=notebook(db,key)
+  // One disposable projection per session/role. Never retain old requests, tool
+  // outputs, attachments or reasoning across handles. Only write on a rebuild.
+  const saved=db.prepare('SELECT plan,checksum FROM working_sets WHERE scope=?').get(key)
+  let durable=!!saved
+  function forgetPrefix() {
+    compact=undefined
+    if(durable) db.prepare('DELETE FROM working_sets WHERE scope=?').run(key)
+    durable=false
+  }
+  if(saved) {
+    if(digest(saved.plan)===saved.checksum) {
+      const plan=JSON.parse(saved.plan)
+      if(plan.version===1 && positive(plan.count)) {
+        compact=plan
+        routeKey=plan.route
+        clipBudget=plan.budget
+        if(hints.routeKey!==routeKey || hints.clipBudget!==clipBudget) warned=plan.warned
+      }
+    }
+    if(!compact) forgetPrefix()
+  }
+  function persistPrefix(recipe) {
+    const {count,signature,omitted,rescue}=compact
+    const plan=JSON.stringify({version:1,route:routeKey,budget:clipBudget,count,signature,omitted,rescue,warned,recipe})
+    db.prepare('INSERT OR REPLACE INTO working_sets(scope,plan,checksum) VALUES(?,?,?)').run(key,plan,digest(plan))
+    durable=true
+  }
   function execute(args,session) {
     if (args?.action==='history') return history(session,args)
     if (args?.action==='memory') return book.access(args.summary,session)
@@ -168,34 +196,47 @@ function createScope(key, db, hints = {}) {
       if (edit) edits.set(id, edit)
       else edits.delete(id)
     }
-    if (changes.size) anchor = undefined
+    if (changes.size) { forgetPrefix(); anchor=undefined }
     if (reset) clips.clear()
     return { ok: true, action, count: changes.size, applies: 'next request',
       ...(action === 'restore' ? { notice: 'Edits cleared. Pressure can still hide the original. Use context read for a page.' } : {}) }
   }
 
   function project(messages, { contextWindow, maxTokens, tools, system, provider, model, archiveSession, rescue=false } = {}) {
+    const remote=managesOwnContext({provider})
+    const modern=tools?.some(t=>t.name==='mem')
     const route = digest(JSON.stringify([provider, model, tools, system]))
     if (routeKey !== route) {
       routeKey = route
       clips.clear()
-      stamps.clear()
+      forgetPrefix()
       anchor = pending = undefined
+      warned = false
       cache = null
+    }
+    // Stateful CLI tools receive the live result, not a replay projection.
+    // In particular a historical context drop must never hide a fresh receipt.
+    if (remote && modern) {
+      catalog.clear(); originals.clear(); meter=null
+      return messages
     }
     const rows = completed(messages, key, identities)
     const view = messages.slice()
-    const window = positive(contextWindow) ? contextWindow : null
+    const window = !remote && positive(contextWindow) ? contextWindow : null
     const reserve = window ? (positive(maxTokens) ? maxTokens : Math.min(16384, Math.ceil(window / 4))) + Math.min(2048, Math.ceil(window / 32)) : null
     const budget = window ? Math.max(0, window - reserve) : Infinity
     if (budget !== clipBudget) {
       clips.clear()
+      forgetPrefix()
+      anchor=pending=undefined
+      warned = false
       clipBudget = budget
     }
     const index = new Map()
     let offloaded = 0
     for (const row of rows) {
-      const edit = edits.get(row.id)
+      // Old context/drop edits belong to the retired view, never to mem.
+      const edit = modern ? undefined : edits.get(row.id)
       row.note = edit?.note
       const auto = clips.has(row.id)
       const projected = clip(row, auto ? clips.get(row.id) : edit?.chars, row.note, auto)
@@ -207,29 +248,75 @@ function createScope(key, db, hints = {}) {
     for (const id of clips.keys()) if (!index.has(id)) clips.delete(id)
     catalog = index
     originals = new Map(rows.map(row => [row.id, row.original]))
-    // Soft estimate only: usage/cache belongs to the previous call. Reserve space
-    // for a short meter line; never claim that protected content will always fit.
-    // Subtract only a bounded bias from a matching request base; never scale
-    // new content by the prior compression ratio. Treat changed tools separately.
+    if (remote) {
+      meter=null
+      return view.some((m,i)=>m!==messages[i]) ? view : messages
+    }
     const base = tokens(tools) + tokens(system)
-    const fixed = base + view.reduce((n, m) => n + (m.role === 'tool' ? 0 : size(m)), 0)
     // A compacted or replaced history must not borrow the old calibration.
     // Hash only the immutable source prefix, not volatile meter lines.
     const hash = createHash('sha256')
-    let adjustment = 0
+    let adjustment = 0, reuse=false
     for (let i = 0; i < messages.length; i++) {
       hash.update(JSON.stringify(messages[i]))
       if (i + 1 === anchor?.count && hash.copy().digest('hex') === anchor.signature) adjustment = anchor.adjustment
+      if (i + 1 === compact?.count && hash.copy().digest('hex') === compact.signature) reuse=true
     }
     const signature = hash.digest('hex')
-    let used = base + view.reduce((sum, m) => sum + size(m), 0) + adjustment
-    const last = rows.at(-1)
-    const showMeter = last?.index === messages.length - 1
-    for (const [id, stamp] of stamps) {
-      if (!index.has(id)) stamps.delete(id)
-      else if (!showMeter || id !== last.id) used += tokens(text(stamp))
+    // A failed retry may be submitted again unchanged. Only carry a rescue
+    // projection forward once the transcript actually progressed.
+    if (compact && (!reuse || !archiveSession || (compact.rescue && compact.count===messages.length))) {
+      forgetPrefix(); anchor=pending=undefined; adjustment=0; warned=false
     }
-    const handoff = rows.findLast(r => r.tool === 'orch_work')
+    if (compact && !compact.messages) {
+      compact.messages=restoreWorkingSet(messages,compact.recipe,compact.count)
+      if (!compact.messages) { forgetPrefix(); adjustment=0; warned=false }
+    }
+    const active=compact ? [...compact.messages,...view.slice(compact.count)] : view
+    const fixed = base + active.reduce((n, m) => n + (m.role === 'tool' ? 0 : size(m)), 0)
+    let used = base + active.reduce((sum,m)=>sum+size(m),0) + adjustment
+    if (archiveSession && window && (rescue || used>=budget*0.90)) {
+      const limit=rescue ? Math.min(budget*0.74,used*0.80) : budget
+      const plan={session:archiveSession,view,source:messages,note:book.get(),size,base,completedRows:rows,modern,fill:Math.floor(limit*0.55)}
+      // Grow the target only to accommodate mandatory content and the most
+      // recent complete tool exchange. Never re-price the old archive on every
+      // append or move the guide through a warm prefix.
+      const projected=workingSet({...plan,budget:Math.floor(limit*0.55),strict:true})
+        ?? workingSet({...plan,budget:Math.floor(limit*0.85),strict:true})
+        ?? workingSet({...plan,budget:Math.floor(limit)})
+      if (projected && (projected.used<used || used>budget)) {
+        pending=anchor=undefined
+        compact={count:messages.length,signature,messages:projected.messages,omitted:projected.omitted,rescue}
+        warned=projected.used>=budget*0.80
+        if(modern && Number.isFinite(budget)) persistPrefix(projected.recipe)
+        meter={estimated:true,used:projected.used,window,reserve,available:budget-projected.used,cache,offloaded:0,
+          overBudget:false,workingSet:true,omitted:projected.omitted,fullEstimate:used}
+        return projected.messages
+      }
+    }
+    if (archiveSession || modern) {
+      // Warn only once in the approach band. This is a transient hint, not
+      // an archive edit, meter stream, or a requirement to poll memory.
+      let result=active
+      const last=active.at(-1)
+      if (window && archiveSession && !warned && !rescue && used>=budget*0.80 && used<budget*0.90 &&
+          ['tool','user'].includes(last?.role) && Array.isArray(last.content)) {
+        const save=modern ? "mem({action:'save',text:...})" : 'context({action:"memory",summary:...})'
+        const hint=text(`[Orch: context nearly full. Save goals, constraints, decisions and pending work once with ${save} before automatic compaction.]`)
+        if (used+tokens(hint)<=budget) {
+          result=active.slice();result[result.length-1]={...last,content:[...last.content,hint]}
+          used+=tokens(hint);warned=true
+        }
+      }
+      pending={fixed,signature,count:messages.length,raw:used-adjustment}
+      meter={estimated:true,used,window,reserve,adjustment,available:window ? Math.max(0,budget-used) : null,
+        cache,offloaded:0,overBudget:used>budget,...(compact && {workingSet:true,omitted:compact.omitted})}
+      return result.length===messages.length && result.every((m,i)=>m===messages[i]) ? messages : result
+    }
+    // Legacy context-only embedders without an archive can still page a
+    // result by its old ID. Clip only as the hard no-archive fallback.
+    const last = rows.at(-1)
+    const handoff = rows.findLast(r => r.tool === 'orch_wait') ?? rows.findLast(r => r.tool === 'orch_work')
     const protectedResult = row => row === handoff || row === last && (row.tool === 'context' || row.original.isError)
     // Avoid sacrificing a fresh decision or a requested page for an older log.
     // Small protected results remain even when the non-editable prefix alone
@@ -239,9 +326,9 @@ function createScope(key, db, hints = {}) {
     // without changing any earlier message. Small errors/notes are last resort.
     const rank = r => protectedResult(r) ? 4 : clips.has(r.id) ? 3 : index.get(r.id).visible < 512 ? 2
       : r === last && rows.length < 3 ? 1 : 0
-    const candidates = used + 64 > budget ? [...rows].reverse().sort((a, b) => rank(a) - rank(b)) : []
+    const candidates = used > budget ? [...rows].reverse().sort((a, b) => rank(a) - rank(b)) : []
     for (const row of candidates) {
-      if (used + (showMeter ? 64 : 0) <= budget) break
+      if (used <= budget) break
       const entry = index.get(row.id)
       if (entry.visible < 128 || entry.mode === 'dropped') continue
       if ((row === last && row.tool === 'context') || (protectedResult(row) && entry.visible <= 1024)) continue
@@ -270,7 +357,7 @@ function createScope(key, db, hints = {}) {
     }
     // Exhaust the optional previews before asking DSH for overflow recovery.
     for (const row of candidates) {
-      if (used + (showMeter ? 64 : 0) <= budget) break
+      if (used <= budget) break
       const entry = index.get(row.id)
       if (entry.mode !== 'offloaded' || protectedResult(row)) continue
       const marker = clip(row, 0, row.note, true)
@@ -278,40 +365,6 @@ function createScope(key, db, hints = {}) {
       clips.set(row.id, 0)
       entry.visible = size(marker)
       view[row.index] = marker
-    }
-    // Historical meter lines are optional. Never trigger native compaction
-    // solely to retain telemetry when the protected payload itself fits.
-    if (used > budget) {
-      for (const [id, stamp] of [...stamps].reverse()) {
-        if (showMeter && id === last.id) continue
-        stamps.delete(id)
-        used -= tokens(text(stamp))
-        if (used <= budget) break
-      }
-    }
-    if (showMeter && used + 64 <= budget) {
-      const stamp = `[ctx ~${used}/${window ?? '?'} tok; free ~${window ? Math.max(0, budget - used - 64) : '?'}; prior cache ${cache ?? '?'}; offloaded ${offloaded}]`
-      stamps.set(last.id, stamp)
-      used += tokens(text(stamp))
-    } else if (showMeter) stamps.delete(last.id)
-    // Retain old stamps when appending so the previous tool result remains an
-    // identical prompt prefix. Do not retain payloads or rebuild old messages.
-    for (const row of rows) {
-      const stamp = stamps.get(row.id)
-      if (!stamp) continue
-      const message = view[row.index]
-      view[row.index] = { ...message, content: [...message.content, text(stamp)] }
-    }
-    if (archiveSession && !managesOwnContext({provider}) && window && (rescue || used>budget*0.90)) {
-      const plan={session:archiveSession,view,source:messages,note:book.get(),size,base,completedRows:rows}
-      const projected=workingSet({...plan,budget:Math.floor(budget*(rescue ? 0.55 : 0.82))})
-        ?? workingSet({...plan,budget:Math.floor(budget*(rescue ? 0.74 : 1))})
-      if (projected) {
-        pending=anchor=undefined
-        meter={estimated:true,used:projected.used,window,reserve,available:budget-projected.used,cache,offloaded,
-          overBudget:false,workingSet:true,omitted:projected.omitted,fullEstimate:used}
-        return projected.messages
-      }
     }
     pending = { fixed, signature, count: messages.length, raw: used - adjustment }
     meter = { estimated: true, used, window, reserve, adjustment, available: window ? Math.max(0, budget - used) : null,
@@ -321,7 +374,7 @@ function createScope(key, db, hints = {}) {
   return { schema: contextSchema, project, execute, get meter() { return meter },
     detach() {
       const tail = map => [...map].slice(-256)
-      return { stamps: tail(stamps), clips: tail(clips), anchor, routeKey, clipBudget, cache }
+      return { clips: tail(clips), anchor:compact ? undefined : anchor, routeKey, clipBudget, cache, warned }
     },
     usage(sample) {
       const { inputTokens, cacheReadTokens, cacheWriteTokens = 0 } = sample ?? {}
@@ -338,7 +391,7 @@ export function createOrchContext({ root } = {}) {
   const scopes = new Map(), recent = new Map()
   let db
   function scope(sessionId, role) {
-    if (typeof sessionId !== 'string' || !sessionId || !['planner', 'executor'].includes(role)) throw new TypeError('Invalid Orch context identity')
+    if (typeof sessionId !== 'string' || !sessionId || !['planner', 'executor', 'task'].includes(role)) throw new TypeError('Invalid Orch context identity')
     const key = `${role}:${digest(sessionId)}`
     if (!scopes.has(key)) {
       if (!db) {
@@ -350,7 +403,8 @@ export function createOrchContext({ root } = {}) {
         db = new DatabaseSync(file)
         db.exec(`PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS edits(
           scope TEXT, id TEXT, chars INTEGER, note TEXT, PRIMARY KEY(scope,id));
-          CREATE TABLE IF NOT EXISTS notebooks(scope TEXT PRIMARY KEY,note TEXT NOT NULL,through INTEGER NOT NULL)`)
+          CREATE TABLE IF NOT EXISTS notebooks(scope TEXT PRIMARY KEY,note TEXT NOT NULL,through INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS working_sets(scope TEXT PRIMARY KEY,plan TEXT NOT NULL,checksum TEXT NOT NULL)`)
       }
       scopes.set(key, createScope(key, db, recent.get(key)))
       recent.delete(key)
@@ -359,7 +413,7 @@ export function createOrchContext({ root } = {}) {
   }
   return { scope,
     disposeSession(id) {
-      for (const role of ['planner', 'executor']) {
+      for (const role of ['planner', 'executor', 'task']) {
         const key = role + ':' + digest(id)
         if (!scopes.has(key)) continue
         recent.set(key, scopes.get(key).detach())
@@ -393,13 +447,13 @@ export function withOrchContext(ctx, host, plannerPool) {
     const executor = host.executorSessions?.has(request.sessionId)
     if (!executor && (!session || !host.attached(session) || session.header?.parentSession)) return next()
     const llm = ctx.get?.('llm') ?? ctx.llm
-    const mem = host.context.scope(request.sessionId, executor ? 'executor' : 'planner')
+    const mem = host.context.scope(request.sessionId, executor ? (host.taskSessions?.has(request.sessionId) ? 'task' : 'executor') : 'planner')
     // Project only after policy filtering and route selection, including failover.
     async function* dispatch(target, send) {
       const current = session?.requestContext?.()
       const same = current?.model === target.model && current?.provider === target.provider
       let info
-      if (!same || !current?.contextWindow) {
+      if (!managesOwnContext(target) && (!same || !current?.contextWindow)) {
         try { info = await llm.resolveModelInfo?.(target.provider, target.model, target.signal) }
         catch { target.signal?.throwIfAborted() }
       }
@@ -418,12 +472,12 @@ export function withOrchContext(ctx, host, plannerPool) {
           const event=session.eventAt(i)
           if(event.type!=='user/message' || !['user','orch-planner'].includes(event.data.source?.kind)) continue
           const help=executor ? 'Check the current brief and your local history.' : 'Use orch_manage list to verify the actual team and bindings. Older branches can have labels only, without private executor histories.'
-          const notice=text(`[Independent Orch branch. ${help} Use context memory/history to recover notes and evidence. Inherited tasks, permissions and tool calls are historical only. No running jobs transferred. Workspace files remain shared: verify effects before retrying.]`)
+          const notice=text(`[Independent Orch branch. ${help} Use mem load/search to recover notes and evidence. Inherited tasks, permissions and tool calls are historical only. No running jobs transferred. Workspace files remain shared: verify effects before retrying.]`)
           source=source.map(m=>m.id && m.id===event.data.id ? {...m,content:[notice,...m.content]} : m)
           break
         }
       }
-      const projection = { ...target, archiveSession:target.tools?.some(t=>t.name==='context') ? session : undefined,
+      const projection = { ...target, archiveSession:target.tools?.some(t=>t.name==='mem' || t.name==='context') ? session : undefined,
         contextWindow: info?.context?.contextWindow ?? (same ? current?.contextWindow : undefined),
         maxTokens: target.maxTokens ?? info?.defaultMaxTokens }
       const messages=mem.project(source,projection)
@@ -431,7 +485,7 @@ export function withOrchContext(ctx, host, plannerPool) {
       if (mem.meter?.overBudget && !managesOwnContext(target)) {
         const { used, window, reserve } = mem.meter
         yield { type: 'finish', reason: { kind: 'error', failure: { code: CONTEXT_WINDOW_EXCEEDED_CODE,
-          message: `Orch: cannot fit required context in ${window-reserve} input tokens (full view ~${used}). ${projection.archiveSession ? 'Check system/tool overhead, current attachments and output reservation.' : 'History access unavailable; enable the context tool.'}` } } }
+          message: `Orch: cannot fit required context in ${window-reserve} input tokens (full view ~${used}). ${projection.archiveSession ? 'Check system/tool overhead, current attachments and output reservation.' : 'History access unavailable; enable mem.'}` } } }
         return
       }
       let started=false

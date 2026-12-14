@@ -40,28 +40,35 @@ function extend(hash,e) {
   hash.update(JSON.stringify([e.seq,e.time,e.type,d?.id,d?.message?.id,d?.callId,d?.message?.toolCallId]))
 }
 function key(session) {return digest().update(JSON.stringify(session.header.cwd??null))}
-function noteAt(events) {
+function noteAt(events,role) {
   const calls=new Map()
-  let note
+  let note,kind
   for(const e of events) {
-    if(e.type==='tool/call' && e.data.name==='context') {
+    if(e.type==='turn/start') kind=undefined
+    if(e.type==='user/message' && ['user','orch-planner'].includes(e.data.source?.kind)) kind=e.data.source.kind
+    if(e.type==='tool/call' && ['mem','context'].includes(e.data.name)) {
       try {
         const a=JSON.parse(e.data.arguments)
-        if(a.action==='memory' && typeof a.summary==='string' && a.summary.length<=3200) calls.set(e.data.callId,a.summary)
+        if(e.data.name==='context' && role!=='task' && a.action==='memory' && typeof a.summary==='string') calls.set(e.data.callId,{legacy:true})
+        if(e.data.name==='mem' && a.action==='save' && !a.executor && typeof a.text==='string' && a.text.length<=3200 &&
+            (role==='planner' || kind===(role==='task'?'orch-planner':'user'))) calls.set(e.data.callId,{text:a.text})
       } catch {}
     }
     if(e.type!=='tool/result') continue
-    const m=e.data.message
-    if(!calls.has(m.toolCallId) || m.isError) continue
+    const m=e.data.message,call=calls.get(m.toolCallId)
+    calls.delete(m.toolCallId)
+    if(!call || m.isError) continue
     try {
       const output=JSON.parse(m.content.find(b=>b.type==='text').text)
-      if(output.ok && typeof output.note==='string') note={summary:output.note,seq:e.seq}
+      if(!output.ok) continue
+      if(call.legacy && typeof output.note==='string') note={summary:output.note,seq:e.seq}
+      else if(!call.legacy && output.scope===role) note={summary:call.text,seq:e.seq}
     } catch {}
   }
   return note
 }
 function restoreNote(context,id,role,events) {
-  const note=noteAt(events)
+  const note=noteAt(events,role)
   if(note) context.scope(id,role).execute({action:'memory',summary:note.summary},{seq:note.seq+1})
 }
 
@@ -80,7 +87,7 @@ async function copyChild(ctx,parent,source,point,cut,context) {
   const id=randomUUID()
   const fork=await data.fork(id,{at,meta:{origin:'subagent',parentSession:parent,delegationDepth:1}})
   try {await fork.flush()} finally {await fork.close()}
-  restoreNote(context,id,'executor',events.slice(0,at+1))
+  for(const role of ['executor','task']) restoreNote(context,id,role,events.slice(0,at+1))
   return id
 }
 

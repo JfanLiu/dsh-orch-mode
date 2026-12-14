@@ -1,4 +1,5 @@
 import { addUsage, newUsage, sampleTotalTokens, scrub, usageSample } from './orch-store.js'
+import { taskMeta } from './orch-task-index.js'
 
 export const ORCH_PRESET = 'orchestrator'
 const readable = b => b.type === 'text' ? b.text : b.type === 'image' || b.type === 'file' ? `[${b.type}: ${b.attachment?.name ?? b.attachment?.attachmentId ?? 'attachment'}]` : ''
@@ -171,6 +172,44 @@ export function recallEvidence(input, search, plannerEnd) {
     records.push(withNextOffset(hit, end))
   }
   return { records, ...(missing.length ? { missing } : {}) }
+}
+
+// The caller resolves one named executor against the current parent roster.
+// Never fall back to the generic notebook, activity payloads or child JSONL.
+export function recallTask(db, args = {}) {
+  const fail = error => ({ok:false,error})
+  const {action,query,ref,range,offset=0,limit=6} = args ?? {}
+  if (!['recent','search','read'].includes(action)) return fail('Use recent, search or read.')
+  if (!isOffset(offset) || !Number.isSafeInteger(limit) || limit<1 || limit>12) return fail('Use a nonnegative offset and a limit from 1 to 12.')
+  if (action === 'search' ? typeof query !== 'string' || !query.trim() || query.length>256 : query !== undefined) return fail('Only search takes a query (1–256 characters).')
+  let first,last
+  if (action === 'read') {
+    if ((ref === undefined) === (range === undefined)) return fail('Supply one x: reference or x: range.')
+    if (ref !== undefined) {
+      if (typeof ref !== 'string' || !/^x:[1-9]\d{0,11}$/.test(ref)) return fail('Expected x: reference.')
+      first=last=Number(ref.slice(2))
+    } else {
+      if (typeof range !== 'string' || !/^x:[1-9]\d{0,11}\.\.(?:x:)?[1-9]\d{0,11}$/.test(range) || offset) return fail('Expected x:1..x:3; use ref for a character offset.')
+      ;[first,last]=range.split('..').map(value=>Number(value.replace(/^x:/,'')))
+      if (last<first) return fail('Use an ascending x: range.')
+    }
+  } else if (ref !== undefined || range !== undefined) return fail('Only read takes ref or range.')
+  const rows = db.taskRows({action,query,first,last,offset,limit:limit+1})
+  const width = action==='search' ? 420 : Math.min(6000, Math.floor(MAX_RECALL_CHARS / Math.max(1, Math.min(rows.length,limit))))
+  const entries = rows.slice(0,limit).map(row=>{
+    const meta = taskMeta(row)
+    if (action==='recent') return meta
+    const start = action==='search' ? Math.max(0,row.text.toLowerCase().indexOf(query.toLowerCase())-100) : offset
+    let end = start + width
+    if (end < row.text.length && /[\uD800-\uDBFF]/.test(row.text[end-1])) end--
+    return withNextOffset({...meta,offset:start,length:row.text.length,text:row.text.slice(start,end).toWellFormed()})
+  })
+  const result={ok:true,entries}
+  if (rows.length>limit) {
+    if (range) result.nextRange=`x:${rows[limit].id}..x:${last}`
+    else result.nextOffset=offset+limit
+  }
+  return result
 }
 
 export function createPlannerMeter() {

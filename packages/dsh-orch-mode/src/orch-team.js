@@ -36,57 +36,11 @@ function emptyDefault(db) {
 export function planAdd(db, entries, group) {
   const members = roster(db).slice()
   if (!Array.isArray(entries) || entries.length < 1 || entries.length > MAX_TEAM) throw invalid('Specify 1–12 executors.')
+  if (entries.some(e=>!e || typeof e!=='object' || Array.isArray(e))) throw invalid('Specify executor names.')
   const reuse = group && emptyDefault(db)
   const prior = reuse ? members.shift() : null
   const added = entries.map(({name,duty}, i)=>({ id:reuse && !i ? MAIN : randomUUID(), name, duty:duty ?? '' }))
   if (prior?.tags) added[0].tags=prior.tags
   if (prior?.task) added[0].task=prior.task
   return { members:validateRoster([...members,...added]), added }
-}
-
-const counts = ['零','一','二','三','四','五','六','七','八','九','十','十一','十二']
-const number = value => value === '两' ? 2 : Number(value) || counts.indexOf(value)
-const wording = event => event.data.content.filter(b=>b.type==='text').map(b=>b.text).join(' ').normalize('NFKC').trim()
-const blocked = /[?？`“”「」"《》]|翻译|分析|为什么|假如|示例|如果|是否|讨论|解释|举例|撤销|取消创建|别建|不要(?:再)?(?:创建|新建|添加|加|开)|禁止(?:创建|新增)|\b(?:not create|don't create|never create|translate|example|if)\b/i
-const imperative = /^(?:请|麻烦|帮我|现在|给我|再|额外|please\s+)*(创建|新建|新开|开设|开|增加|新增|添加|加|安排|建立|设立|create|add|start)\s*(?:总共|共)?\s*([一二三四五六七八九十两]{1,2}|[0-9]{1,2})?\s*(?:个|名|位)?\s*(?:(sol|astra)\s*)?(?:执行者|执行模型|执行器|executors?\b)/i
-export function updateGrant(db,event) {
-  if (event?.type!=='user/message' || event.data.source?.kind!=='user') return
-  const text=wording(event)
-  if (/^(?:请)?(?:撤销|收回|取消|停止).{0,10}(?:授权|自动创建|自主创建)/.test(text)) {
-    if (db.team()?.max) db.saveTeam({...db.team(),max:null})
-    return
-  }
-  const m=text.match(/^(?:请|我)?(?:本会话|本次会话|当前会话)(?:中)?[ ,]*(?:授权|允许)(?:你|Planner)?(?:按需|自行|自主){1,2}(?:创建|扩展|添加)(?:执行者)?[ ,]*(?:总数|总共)?(?:最多|上限为?)\s*([一二三四五六七八九十两]{1,2}|\d{1,2})\s*(?:个|名|位)?(?:执行者)?[。.!！]?$/i)
-  if (m && number(m[1])>0 && number(m[1])<=MAX_TEAM) db.saveTeam({...db.team(),max:number(m[1])})
-}
-export function authorize(session, db, entries) {
-  if (!Array.isArray(entries) || !entries.length) throw invalid('Specify executors.')
-  let event
-  for (let i=session.seq-1; i>=(session.inheritedEventCount??0); i--) {
-    const e=session.eventAt(i)
-    if (e?.type==='user/message' && e.data.source?.kind==='user') { event=e; break }
-  }
-  const saved=db.team() ?? {}
-  const deny=()=>{throw invalid('Ask for an explicit request such as 创建两个执行者 Red 和 Blue, or use the executor menu.')}
-  if (!event) return deny()
-  const text=wording(event), match=text.match(imperative)
-  // The request verb is anchored. Words such as 分析 and 翻译 after it can be
-  // member names or duties, not a reason to discard an explicit instruction.
-  if (!match ? blocked.test(text) : /[?？]|(?:如果|假如|假设|若是|例如|举例|示例|仅当|除非|前提是|条件是|暂不执行|先别|先不|等到)|\b(?:if|unless|example|provided that)\b|撤销|取消创建|别建|不要(?:再)?(?:创建|新建|添加|加|开)|禁止(?:创建|新增)|改为不建|\b(?:don't|never) create\b/i.test(text)) return deny()
-  if (!match) {
-    if (!saved.max || roster(db).length+entries.length>saved.max || entries.some(e=>e.model)) return deny()
-    return {seq:event.seq,group:false,wording:''}
-  }
-  if (saved.grantSeq===event.seq) return deny()
-  const group=!/增加|新增|添加|加|再|额外|\badd\b/i.test(match[0])
-  const names=entries.every(e=>typeof e?.name==='string' && text.slice(match[0].length).toLowerCase().includes(norm(e.name)))
-  if (match[2] ? number(match[2])!==entries.length : !names) return deny()
-  const enumerated = text.slice(match[0].length).match(/^\s*:\s*([^。;\n]+)/)?.[1]
-  if (enumerated?.includes('、') && enumerated.split('、').every(n=>/^[\p{L}\p{N}_.-]{1,40}$/u.test(n.trim()))) {
-    const requested=enumerated.split('、').map(norm)
-    if (requested.length!==entries.length || entries.some(e=>!requested.includes(norm(e.name)))) return deny()
-  }
-  if (!names && /名字|名叫|命名|分别叫|指定|分别是|named|called/i.test(text)) return deny()
-  if (group && /总共|总数|共计|in total/i.test(text) && !emptyDefault(db)) return deny()
-  return {seq:event.seq,group,wording:text}
 }

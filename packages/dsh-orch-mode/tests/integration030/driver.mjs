@@ -32,7 +32,9 @@ class Mock extends LlmAdapter {
     const last = JSON.stringify(previous?.content ?? []).slice(0, 1200)
     const guidance = JSON.stringify([req.systemPrompt,req.system,req.messages]).includes('The executor board is for the user')
     assert.equal(guidance,req.sessionId===parent,'progress guidance must reach the planner only')
+    assert.ok(tools.includes('mem') && !tools.includes('context') && !tools.includes('orch_memory'))
     if (req.sessionId === parent) {
+      if(this.plannerCalls===24 && req.messages.at(-1)?.source?.kind==='orch-execution') return say('Red stopped')
       // Additional wait/inspect steps leave the original scenario numbering intact.
       const prior=previous?.toolCallId
       if(prior==='work-0' || prior==='work-2') {
@@ -61,9 +63,22 @@ class Mock extends LlmAdapter {
       }
       const n = this.plannerCalls++
       console.log('planner', n, tools.join(' '))
-      assert.ok(tools.includes('orch_work') && tools.includes('context'), 'missing planner tools')
+      assert.ok(tools.includes('orch_work'), 'missing planner tools')
       assert.equal(tools.includes('bash') || tools.includes('pwsh'), n >= 2, 'unexpected shell exposure for planner policy')
       assert.ok(!asText(req).includes(secret), 'the planner received raw shell evidence')
+      if (n===29) return call('mixed-remove','orch_manage',{action:'remove',executor:'Sky'})
+      if (n===30) {
+        assert.equal(JSON.parse(previous.content[0].text).archived,true,last)
+        return call('mixed-create','orch_manage',{action:'create',executors:['math_brain','arch_brain'].map(name=>({name,model:'llm:orch-smoke/executor-b'}))})
+      }
+      if (n===31) {assert.ok(last.includes('math_brain') && last.includes('arch_brain'),last);return say('updated')}
+      if (n===22) return call('rename-blue','orch_manage',{action:'rename',executor:'Blue',new_name:'Sky'})
+      if (n===23) {assert.ok(last.includes('Sky') && !previous.isError,last);return say('renamed')}
+      if (n===24) return call('recycle-sky','orch_manage',{action:'remove',executor:'Sky'})
+      if (n===25) {assert.equal(JSON.parse(previous.content[0].text).archived,true,last);return call('list-archive','orch_manage',{action:'list',archived:true})}
+      if (n===26) {assert.equal(JSON.parse(previous.content[0].text).archived[0].name,'Sky');return say('retired')}
+      if (n===27) return call('restore-sky','orch_manage',{action:'restore',executor:'Sky'})
+      if (n===28) {assert.equal(JSON.parse(previous.content[0].text).archived,false,last);return say('restored')}
       if (n===20) return call('foreground-red','orch_work',{executor:'Red',instruction:'RED_CHECK'})
       if (n===21) {assert.ok(last.includes('running'),last);return say('Stopping early again')}
       if (n===16) return call('detached','orch_work',{executor:'Red',background:true,instruction:'BACKGROUND_CHECK'})
@@ -95,6 +110,14 @@ class Mock extends LlmAdapter {
       return say(`CHECKED_${n}`)
     }
     if(this.kids.has(req.sessionId)) return say('BLUE_DONE')
+    if(previous?.toolCallId==='shell-1') {
+      assert.ok(!previous.isError && last.includes(secret))
+      return call('task-note','mem',{action:'save',text:'TASK_NOTE_ONE'})
+    }
+    if(previous?.toolCallId==='shell-direct') {
+      assert.ok(!previous.isError && last.includes('DIRECT_PROOF'))
+      return call('direct-note','mem',{action:'save',text:'DIRECT_NOTE_PRIVATE'})
+    }
     const n = this.executorCalls++
     console.log('executor', n, req.sessionId, tools.join(' '))
     assert.ok(req.sessionId && !req.sessionId.startsWith('orchestrator:executor:'), 'legacy executor')
@@ -106,7 +129,7 @@ class Mock extends LlmAdapter {
       return call('shell-1', shell, { command: `echo ${secret}`, description: 'Echo a private test marker' })
     }
     if (n === 1) {
-      assert.ok(!previous?.isError && last.includes(secret), `shell did not echo marker: ${last}`)
+      assert.equal(JSON.parse(previous.content[0].text).scope,'task',last)
       return say('HANDOFF_1')
     }
     if (n === 2) {
@@ -118,7 +141,7 @@ class Mock extends LlmAdapter {
       return call('shell-direct',shell,{command:'echo DIRECT_PROOF',description:'direct user test'})
     }
     if (n === 3) {
-      assert.ok(!previous?.isError && last.includes('DIRECT_PROOF'),last)
+      assert.equal(JSON.parse(previous.content[0].text).scope,'executor',last)
       return say('DIRECT_REPLY')
     }
     assert.equal(n, 4)
@@ -191,8 +214,8 @@ class Pressure extends LlmAdapter {
     let block=say('ok')
     if(req.provider===api){
       this.small.push(asText(req))
-      if(this.small.length===1)block=call('page-archive','context',{action:'history',query:'length test 0'})
-      if(this.small.length===2)block=call('save-memory','context',{action:'memory',summary:'recorded objective from event zero'})
+      if(this.small.length===1)block=call('page-archive','mem',{action:'search',query:'length test 0'})
+      if(this.small.length===2)block=call('save-memory','mem',{action:'save',text:'recorded objective from event zero'})
     }
     yield {type:'block-start',index:0,blockType:block.type}
     yield block.type==='text'?{type:'text-delta',index:0,text:block.text}:{type:'tool-call-delta',index:0,id:block.id,name:block.name,argumentsDelta:block.arguments}
@@ -213,17 +236,26 @@ async function pressureTest(ctx,adapter){
   assert.equal(adapter.small.length,3,JSON.stringify(adapter.requests))
   assert.ok(adapter.small.every(s=>s.length<87000 && s.includes('Orch working set') && s.includes('switch out')),JSON.stringify(adapter.small.map(s=>s.length)))
   assert.ok(!adapter.small[0].includes('length test 0') && adapter.small[1].includes('abcdef ghijkl mnopqr'))
-  assert.ok(adapter.small[2].includes('Prior working note') && adapter.small[2].includes('recorded objective'))
+  // Save is append-only, and does not itself invalidate the warm prefix.
+  assert.ok(adapter.small[2].includes('recorded objective') && adapter.small[2].includes('saved'))
+  assert.equal(adapter.host.context.scope(agent.id,'planner').execute({action:'memory'}).note,'recorded objective from event zero')
+  agent.model.select({provider:remote,model:'test'})
+  await turn('brief detour')
+  agent.model.select({provider:api,model:'test'})
+  await turn('restore after switch')
+  assert.ok(adapter.small[3].includes('Prior working note') && adapter.small[3].includes('recorded objective'))
   console.log('ORCH_SMALL_WINDOW_RECOVERY_OK')
   assert.deepEqual(adapter.requests.at(-1),[api,'chat'])
   agent.model.select({provider:remote,model:'test'})
   await turn('switch back')
   assert.deepEqual(adapter.requests.at(-1),[remote,'chat'])
   assert.ok(!adapter.requests.some(([p,k])=>p===remote && k==='compaction'))
-  const {registerContextTool}=await import('../../src/orch-context.js')
+  const {registerMemTool}=await import('../../src/orch-mem.js')
   const childId='session-orch-pressure-child'
-  const child=await ctx.agents.create({sessionId:childId,meta:{parentSession:agent.id,origin:'subagent',delegationDepth:1,cwd:process.cwd()},agentOptions:{provider:remote,model:'test'},setup:async c=>{c.tools.restrict({allow:[]});registerContextTool(c,adapter.host,'executor')}})
+  const setup=async c=>{c.tools.restrict({allow:[]});registerMemTool(c,adapter.host,'executor')}
+  const child=await ctx.agents.create({sessionId:childId,meta:{parentSession:agent.id,origin:'subagent',delegationDepth:1,cwd:process.cwd()},agentOptions:{provider:remote,model:'test'},setup})
   adapter.host.executorSessions.add(childId)
+  adapter.host.taskSessions.add(childId)
   try {
     const index=adapter.requests.length
     for(let n=0;n<5;n++) {
@@ -234,12 +266,27 @@ async function pressureTest(ctx,adapter){
     child.agent.model.select({provider:api,model:'test'})
     child.agent.followup(createUserMessage({content:[say('child switch out')],source:{kind:'orch-planner'}}))
     await child.agent.whenIdle()
-    assert.equal(adapter.small.length,4)
-    assert.ok(adapter.small[3].includes('Orch working set') && adapter.small[3].includes('child switch out'))
-    assert.ok(!adapter.small[3].includes('recorded objective'))
+    assert.equal(adapter.small.length,5)
+    assert.ok(adapter.small[4].includes('Orch working set') && adapter.small[4].includes('child switch out'))
+    assert.ok(!adapter.small[4].includes('recorded objective'))
     assert.ok(!adapter.requests.some(([,k])=>k==='compaction'))
     console.log('ORCH_CHILD_SMALL_WINDOW_OK')
-  } finally {adapter.host.executorSessions.delete(childId)}
+    await child.dispose()
+    adapter.host.context.disposeSession(childId)
+    for(const n of [1,2]) {
+      const handle=await ctx.agents.resume({resumeSessionId:childId,agentOptions:{provider:api,model:'test'},setup})
+      try {
+        const before=JSON.parse(adapter.small.at(-1))
+        const label='next delegation '+n
+        handle.agent.followup(createUserMessage({content:[say(label)],source:{kind:'orch-planner'}}))
+        await handle.agent.whenIdle()
+        const after=JSON.parse(adapter.small.at(-1))
+        assert.ok(JSON.stringify(after).includes(label))
+        assert.ok(JSON.stringify(after.slice(0,before.length))===JSON.stringify(before),'executor prefix changed after resume '+n)
+      } finally {await handle.dispose()}
+    }
+    console.log('ORCH_RESUME_PREFIX_OK')
+  } finally {adapter.host.executorSessions.delete(childId);adapter.host.taskSessions.delete(childId)}
   console.log('ORCH_ACP_PRESSURE_OK')
 }
 async function run(ctx, adapter) {
@@ -285,20 +332,30 @@ async function run(ctx, adapter) {
     assert.equal(ctx.agentPresets.presetForSession(agent.session), 'orchestrator')
     assert.ok(!JSON.stringify(agent.session.deriveMessages()).includes(secret))
   }
+  const mem=agent.ctx.tools.get('mem',agent)
+  const recall=(args)=>mem.execute({executor:'默认',...args},{agent})
+  assert.equal((await recall({action:'load'})).note,'TASK_NOTE_ONE')
+  assert.equal((await recall({action:'save',text:'attempt'})).ok,false)
+  const recent=await recall({action:'recent'})
+  assert.ok(recent.ok && !JSON.stringify(recent).includes(secret),JSON.stringify(recent))
+  const ref=recent.entries.find(e=>['bash','pwsh'].includes(e.tool) && e.ref)?.ref
+  assert.ok(ref,JSON.stringify(recent));assert.ok(JSON.stringify(await recall({action:'read',ref})).includes(secret))
+  assert.deepEqual((await recall({action:'search',query:'DIRECT_'})).entries,[])
+  console.log('ORCH_MEM_TASK_PRIVACY_OK')
   const activity = await ctx.get('dshOrchMode').rpc('orch/activity', { sessionId: parent, callId: 'work-0', after: 0 })
   assert.ok(activity.ok, JSON.stringify(activity.error))
   const { events } = activity.value
   const shell = events.filter(e => e.kind === 'action' && ['bash', 'pwsh'].includes(e.tool))
   assert.deepEqual(shell.map(e => e.phase), ['started', 'succeeded'])
   assert.equal(shell[1].output.trim(), secret)
-  assert.ok(events.some(e => e.kind === 'meter' && e.tokens === 1640 && e.contextTokens === 800 && e.contextWindow === 65536))
+  assert.ok(events.some(e => e.kind === 'meter' && e.tokens === 2460 && e.contextTokens === 800 && e.contextWindow === 65536))
   assert.deepEqual(events.filter(e => e.kind === 'route').map(e => e.model), [model, 'executor-b'])
   assert.equal(events.at(-1).childId,adapter.child)
   assert.ok(!JSON.stringify(agent.session.deriveMessages()).includes('DIRECT_SECRET'))
   assert.equal(events.at(-1).model, 'executor-b')
   console.log('ORCH_NATIVE_SWITCH_OK')
   assert.equal(events.at(-1).status, 'completed')
-  console.log('ACTIVITY_OK', shell[1].tool, '1640 tokens')
+  console.log('ACTIVITY_OK', shell[1].tool, '2460 tokens')
   agent.followup(createUserMessage({content:[say('再加两个执行者，名字 Red 和 Blue')],source:{kind:'user'}}))
   await agent.whenIdle()
   if (adapter.failures.length) throw adapter.failures[0]
@@ -344,6 +401,7 @@ async function run(ctx, adapter) {
   assert.equal(early.length,1);assert.ok(early[0].childId && early[0].childId!==adapter.child)
   const earlyData=await ctx.get('sessionData').open(early[0].childId,{mode:'read'})
   assert.equal(earlyData.header.parentSession,'session-early')
+  assert.equal(adapter.host.context.scope(early[0].childId,'task').execute({action:'memory'}).note,'TASK_NOTE_ONE')
   const oldLog=JSON.stringify(await earlyData.readEvents())
   assert.ok(oldLog.includes('Perform check 1') && !oldLog.includes('DIRECT_SECRET'))
   const copied=await branch(ev.findLast(e=>e.type==='turn/end').seq,'session-branch')
@@ -418,6 +476,24 @@ async function run(ctx, adapter) {
   const stopped=await adapter.host.wait(agent,'target',AbortSignal.timeout(3000),'check-stop','Red')
   assert.equal(stopped.results[0].status,'aborted')
   console.log('ORCH_JOIN_STOP_OK')
+  adapter.host.stopping=stopping
+  const editRoster=async text=>{
+    agent.followup(createUserMessage({content:[say(text)],source:{kind:'user'}}))
+    await agent.whenIdle()
+    if(adapter.failures.length) throw adapter.failures[0]
+    return (await adapter.host.rpc('orch/board',{sessionId:parent})).value.executors
+  }
+  assert.equal((await editRoster('把执行者 Blue 改名为 Sky')).find(m=>m.name==='Sky').childId,blue.childId)
+  assert.equal((await editRoster('回收执行者 Sky')).length,2)
+  const restored=(await editRoster('恢复执行者 Sky')).find(m=>m.name==='Sky')
+  assert.equal(restored.id,blue.id);assert.equal(restored.childId,blue.childId)
+  assert.equal(restored.model,blue.model);assert.deepEqual(restored.tags,blue.tags)
+  assert.equal((await adapter.host.manage(agent,{action:'list',archived:true})).archived.length,0)
+  console.log('ORCH_RECYCLE_RESTORE_OK')
+  const updated=await editRoster('按刚才的方案，回收执行者 Sky。创建两个执行者 math_brain 和 arch_brain，都用 executor-b。')
+  assert.ok(!updated.some(m=>m.name==='Sky'))
+  assert.deepEqual(updated.slice(-2).map(m=>[m.name,m.model]),[['math_brain','executor-b'],['arch_brain','executor-b']])
+  console.log('ORCH_MIXED_ROSTER_OK')
   await ctx.sessions.flush(agent.session)
   console.log('ORCH_NATIVE_TWO_TURNS_OK')
 }
