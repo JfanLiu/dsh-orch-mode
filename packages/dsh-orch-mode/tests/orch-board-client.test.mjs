@@ -31,7 +31,7 @@ function mount(respond) {
   let loader
   vm.runInNewContext(source, { window: { __ModuleLoader__: { load: spec => { loader = spec } } }, document, AbortController,
     setTimeout(fn, ms) { timers.set(fn, ms); return fn }, clearTimeout(fn) { timers.delete(fn) } })
-  const ui = { useState: initial=>[initial,()=>{}], useSyncExternalStore: (_, read) => read(), useRef: current => ({ current }) }
+  const ui = { useEffect() {}, useMemo: fn=>fn(), useState: initial=>[initial,()=>{}], useSyncExternalStore: (_, read) => read(), useRef: current => ({ current }) }
   const jsx = (type, props) => typeof type === 'function' ? type(props) : { type, ...props }
   loader.factory(id => id === 'react' ? ui : { jsx, jsxs: jsx }).apply({
     get: id => ({ sessions, connection })[id], effect() {},
@@ -136,6 +136,48 @@ test('transient failures preserve the last board and never poison the menu; upda
   assert.equal(latest.status, 'interrupted')
   assert.equal(c.calls.filter(call => call.endpoint.endsWith('/state')).length, 1)
   off(); close()
+})
+
+test('idle planner: collapsed picker and board distinguish working, awaiting review, consumed and offline',async()=>{
+  const running={...main,busy:true,childId:'chat-A'}
+  let rows=[running]
+  const c=mount(()=>{if(!rows)throw Error('offline');return ok(rows)})
+  const off=c.board.subscribe(()=>{});await tick()
+  const slot=c.slots.get('conversation.input.right')
+  const t=k=>({orchWorkingCount:'工作中 {n}',orchReviewCount:'待验收 {n}'})[k]??k
+  const seat=()=>slot.Component({...slot.inject('parent'),t,useProjection:c.preset.getSnapshot})
+  const badge=()=>find(seat(),'dshOrchWorkSummary')[0]
+  assert.equal(c.session.getSnapshot().running,false)
+  assert.equal(find(seat(),'dshOrchSeatTrigger')[0]['aria-expanded'],false)
+  assert.equal(badge().children[0],'orchWorkingSolo')
+  assert.equal(badge().role,'status')
+  assert.equal(find(c.render(),'dshOrchWorkSummary')[0]['data-phase'],'running')
+  rows=[running,worker];await c.fire()
+  assert.equal(badge().children[0],'工作中 1 · 待验收 1')
+  rows=[worker];await c.fire();assert.equal(badge().children[0],'orchReviewSolo')
+  rows=null;await c.fire();assert.equal(badge()['data-phase'],'offline')
+  rows=[{...worker,unread:false}];await c.fire();assert.equal(badge(),undefined)
+  c.preset.set('standard');assert.equal(seat(),null)
+  off()
+})
+
+test('collapsed roster stops only the active child, never an offline or outdated snapshot',async()=>{
+  const busy={...main,busy:true,childId:'chat-A'}
+  let offline=false
+  const c=mount(endpoint=>{
+    if(endpoint.endsWith('/board') && offline) throw Error('offline')
+    return ok([busy])
+  })
+  const close=c.store.subscribe(()=>{}),off=c.board.subscribe(()=>{})
+  await tick()
+  const payload={action:'stop',executor:'main',childId:'chat-A'}
+  assert.equal(await c.store.team({...payload,childId:'chat-B'}),'stale')
+  offline=true;await c.fire()
+  assert.equal(await c.store.team(payload),'stale')
+  offline=false;await c.fire()
+  assert.equal(await c.store.team(payload),'ok')
+  assert.deepEqual(c.calls.filter(x=>x.endpoint.endsWith('/chat')).map(x=>x.payload),[{action:'stop',sessionId:'parent',childId:'chat-A'}])
+  off();close()
 })
 
 test('history loads separately, detects repeated dispatch even when the final labels stay identical',async()=>{

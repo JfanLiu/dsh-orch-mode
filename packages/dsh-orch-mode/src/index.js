@@ -57,10 +57,15 @@ export function apply(ctx, config = {}) {
   ctx.on('llm/stream', withOrchContext(ctx, host, createPlannerPool(ctx, host)))
   ctx.on('llm/adapters-updated', () => host.invalidateCatalog())
   ctx.on('session/event', (session, event) => host.observe(session, event))
-  ctx.on('agent/pre-step',async ({agent},next)=>{
+  ctx.on('agent/pre-step',async ({agent,signal},next)=>{
     if (agent.session.inheritedEventCount) await host.ensureBranch(agent.session)
-    return next()
+    return host.handoffs.beforeStep(agent,await next(),signal)
   },{prepend:true})
+  ctx.on('agent/status',({agent,status})=>{if(status==='idle') host.handoffs.idle(agent)})
+  ctx.on('agent/inbox/inserted',({agent})=>host.handoffs.nudge(agent))
+  ctx.on('agent/inbox/discarded',({agent,message})=>host.handoffs.discard(agent,message))
+  ctx.on('goal/changed',({agent})=>host.handoffs.nudge(agent))
+  ctx.on('agent/disposed',({agent})=>host.handoffs.nudge(agent))
   ctx.on('agent/turn-stopping', payload => host.stopping(payload))
   ctx.on('session/disposed', session => host.disposeSession(session))
   ctx.effect(() => installSpeedTransportHook(), 'dsh-orch-mode: official gpt speed tier')

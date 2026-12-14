@@ -18,6 +18,10 @@ class Mock extends LlmAdapter {
   started = Promise.withResolvers()
   shellComplete = Promise.withResolvers()
   releaseOne = Promise.withResolvers()
+  releaseTwo = Promise.withResolvers()
+  releaseBlue = Promise.withResolvers()
+  acceptedTwo = Promise.withResolvers()
+  acceptedBlue = Promise.withResolvers()
   kids = new Map()
   async listModels() { return Promise.all([model, 'planner-b', 'executor-b'].map(id => this.resolveModel(provider, id))) }
   async resolveModel(_, id) { return { provider, id, name: id, context: { contextWindow: id === 'executor-b' ? 65536 : 262144 }, defaultMaxTokens: 4096 } }
@@ -37,7 +41,13 @@ class Mock extends LlmAdapter {
       if(this.plannerCalls===24 && req.messages.at(-1)?.source?.kind==='orch-execution') return say('Red stopped')
       // Additional wait/inspect steps leave the original scenario numbering intact.
       const prior=previous?.toolCallId
-      if(prior==='work-0' || prior==='work-2') {
+      if(prior==='work-2' && this.plannerCalls===3) {
+        const incoming=req.messages.findLast(m=>m.role==='user')
+        if(incoming.source?.kind!=='orch-execution') return say(JSON.stringify(incoming).includes('mid-flight')?'NOTED':'Pending')
+        assert.ok(JSON.stringify(incoming).includes('HANDOFF_2'))
+        this.plannerCalls++; this.acceptedTwo.resolve();return say('CHECKED_3')
+      }
+      if(prior==='work-0') {
         assert.ok(last.includes('running') && !last.includes('HANDOFF_'),last)
         return call('collect-'+prior,'orch_wait',{mode:'all',timeout_ms:prior==='work-0'?10:10000})
       }
@@ -92,7 +102,7 @@ class Mock extends LlmAdapter {
         assert.ok(JSON.stringify(incoming).includes('[Orch join]') && JSON.stringify(incoming).includes('BLUE_DONE'))
         return call('check-poll','orch_wait',{mode:'poll'})
       }
-      if (n===15) {assert.ok(last.includes('ready') && !last.includes('Blue'),last);return say('ACCEPTED')}
+      if (n===15) {assert.ok(last.includes('ready') && !last.includes('Blue'),last);this.acceptedBlue.resolve();return say('ACCEPTED')}
       if (n===6) return call('red-job','orch_work',{executor:'Red',instruction:'RED_CHECK'})
       if (n===7) { assert.ok(last.includes('running'),last); return call('blue-job','orch_work',{executor:'Blue',task:'回归验收',instruction:'BLUE_CHECK'}) }
       if (n===8) { assert.ok(last.includes('running'),last); return call('wait-any','orch_wait',{mode:'any'}) }
@@ -166,6 +176,8 @@ class Mock extends LlmAdapter {
           assert.ok(stopped.ok,JSON.stringify(stopped.error))
         }
         const red=asText(req).includes('RED_CHECK')
+        if(!planner && n===4) await this.releaseTwo.promise
+        if(!planner && asText(req).includes('JOIN_CHECK')) await this.releaseBlue.promise
         if (!planner && n>=5) {
           assert.ok(!asText(req).includes('DIRECT_SECRET') && !asText(req).includes('HANDOFF_1'))
           assert.ok(!req.tools.some(t=>t.name.startsWith('orch_')))
@@ -327,6 +339,16 @@ async function run(ctx, adapter) {
     agent.followup(createUserMessage({ content: [say(`Test turn ${turn}`)], source: { kind: 'user' } }))
     await agent.whenIdle()
     if (adapter.failures.length) throw adapter.failures[0]
+    if(turn===2) {
+      assert.equal(adapter.plannerCalls,3);assert.equal(agent.status,'idle')
+      assert.equal((await adapter.host.wait(agent,'poll')).running.length,1)
+      agent.followup(createUserMessage({content:[say('mid-flight')],source:{kind:'user'}}))
+      await agent.whenIdle()
+      assert.ok(JSON.stringify(agent.session.deriveMessages()).includes('NOTED'))
+      adapter.releaseTwo.resolve();await adapter.acceptedTwo.promise;await agent.whenIdle()
+      assert.deepEqual((await adapter.host.wait(agent,'poll')).ready,[])
+      console.log('ORCH_SINGLE_IDLE_INTERRUPT_WAKE_OK')
+    }
     assert.equal(adapter.plannerCalls, turn * 2)
     assert.equal(adapter.executorCalls, turn === 1 ? 2 : 5)
     assert.equal(ctx.agentPresets.presetForSession(agent.session), 'orchestrator')
@@ -451,6 +473,8 @@ async function run(ctx, adapter) {
   agent.followup(createUserMessage({content:[say('Verify early close')],source:{kind:'user'}}))
   await agent.whenIdle()
   if (adapter.failures.length) throw adapter.failures[0]
+  assert.equal(adapter.plannerCalls,14);assert.equal(agent.status,'idle')
+  adapter.releaseBlue.resolve();await adapter.acceptedBlue.promise;await agent.whenIdle()
   assert.equal(adapter.plannerCalls,16)
   console.log('ORCH_JOIN_OK')
   agent.followup(createUserMessage({content:[say('请在后台运行 Red 的验证')],source:{kind:'user'}}))

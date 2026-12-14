@@ -23,7 +23,12 @@ window.__ModuleLoader__.load({
 				orchLatest: 'Latest task', orchCurrent: 'Current task', orchTimeline: 'Timeline', orchAllMembers: 'All', orchMoreEvents: 'Show earlier events',
 				orchNoEvents: 'Task and label changes will appear here.', orchStarted: 'Started', orchRetitled: 'Task updated', orchRelabeled: 'Labels changed', orchCleared: 'Cleared', orchAgain: 'Retry',
 				orchInterrupted: "Interrupted",
-				orchUnread: "Unread",
+				orchUnread: "Awaiting planner review",
+				orchWorkingCount: "Working: {n}",
+				orchReviewCount: "Awaiting review: {n}",
+				orchWorkingSolo: "Executor working",
+				orchReviewSolo: "Awaiting review",
+				orchWorkHint: "You can keep messaging the planner. Open this menu to stop a running executor.",
 				orchIntervened: "User intervened",
 				orchNoChat: "No conversation yet",
 				orchManage: "Manage",
@@ -187,7 +192,12 @@ window.__ModuleLoader__.load({
 				orchLatest: '最近任务', orchCurrent: '当前任务', orchTimeline: '执行时间线', orchAllMembers: '全部', orchMoreEvents: '查看更早记录',
 				orchNoEvents: '暂无记录。派发任务或修改标签后，变化会显示在这里。', orchStarted: '开始', orchRetitled: '任务更新', orchRelabeled: '标签变更', orchCleared: '已清空', orchAgain: '重试',
 				orchInterrupted: "已中断",
-				orchUnread: "未读",
+				orchUnread: "待编排验收",
+				orchWorkingCount: "工作中 {n}",
+				orchReviewCount: "待验收 {n}",
+				orchWorkingSolo: "执行者工作中",
+				orchReviewSolo: "待验收",
+				orchWorkHint: "可以继续给编排模型发消息。展开菜单可停止正在工作的执行者。",
 				orchIntervened: "已介入",
 				orchNoChat: "尚无会话",
 				orchManage: "管理",
@@ -936,7 +946,9 @@ window.__ModuleLoader__.load({
 					const member = snapshot.executors.find(m => m.id === executor);
 					if (!member && action !== 'add') return 'stale';
 					if (action === 'stop') {
-						if (!member.busy || !childId || member.childId !== childId) return 'stale';
+						const latest = board.getSnapshot();
+						if (latest.stale || !member.busy || !childId || member.childId !== childId) return 'stale';
+						if (latest.members.length && !latest.members.some(m => m.id === executor && m.childId === childId && m.busy)) return 'stale';
 						try {
 							const result = await rpc('orch/chat', { sessionId, childId, action });
 							return result?.ok ? 'ok' : { error: result?.error?.message };
@@ -1676,6 +1688,23 @@ window.__ModuleLoader__.load({
 			react.useEffect(()=>{native.load();store.refresh?.(true,true)},[native,store]);
 			return react_jsx_runtime.jsx(TeamRoster,{state,t,store,groups:directory?.groups,wide:true});
 		}
+		// The planner can be idle between dispatch and delivery. Keep the shared
+		// board live even with the picker closed; never take over the composer.
+		function workSummary({ members, stale }, t, compact) {
+			const working = members.filter(m => m.busy || m.status === 'running');
+			const review = members.filter(m => m.unread && !m.busy && m.status !== 'running');
+			if (!working.length && !review.length) return null;
+			const parts = [];
+			if (working.length) parts.push(members.length === 1 ? t('orchWorkingSolo') : fill(t('orchWorkingCount'), { n: working.length }));
+			if (review.length) parts.push(members.length === 1 ? t('orchReviewSolo') : fill(t('orchReviewCount'), { n: review.length }));
+			const label = stale ? t('orchCardOffline') : parts.join(' · ');
+			return el('span', { className: 'dshOrchWorkSummary', role: 'status', 'aria-atomic': true,
+				'data-phase': stale ? 'offline' : working.length ? 'running' : 'review',
+				title: compact && !stale ? label + ' · ' + t('orchWorkHint') : label }, label);
+		}
+		function WorkBadge({ board, t }) {
+			return workSummary(react.useSyncExternalStore(board.subscribe, board.getSnapshot, board.getSnapshot), t, true);
+		}
 		function ExecutorBoard({ t, store, openChat, sessionId, modelDirectories }) {
 			const {board}=store;
 			const state=react.useSyncExternalStore(store.subscribe,store.getSnapshot,store.getSnapshot);
@@ -1710,7 +1739,7 @@ window.__ModuleLoader__.load({
 			};
 			return el('section', { className: 'dshOrchBoard', 'aria-label': t('orchBoard') },
 				el('div', { className: 'dshOrchBoardHead' }, fill(t('orchTeamCount'), { n: members.length }),
-					stale && el('span', { role: 'status' }, t('orchCardOffline')),
+					stale ? el('span', { role: 'status' }, t('orchCardOffline')) : workSummary({members, stale}, t),
 					state.enabled && el('button',{type:'button',className:'dshOrchButton dshOrchManageToggle','aria-pressed':manage,onClick:()=>setManage(v=>!v)},t(manage?'orchOverview':'orchManage'))),
 				manage && state.enabled ? el('div',{className:'dshOrchSettingsPage'},react_jsx_runtime.jsx(BoardSettings,{store,state,t,sessionId,modelDirectories})) : el('div', { className: 'dshOrchBoardGrid' }, members.map(card)),
 				!manage && Number.isSafeInteger(version) && react_jsx_runtime.jsx(Timeline,{board,members,version,t}));
@@ -1751,11 +1780,17 @@ window.__ModuleLoader__.load({
 							el('summary', { title: t('orchManage') }, el('strong', null, m.name), ' · ', [m.id === 'main' && t('orchTeamMain'), model, m.options?.reasoningEffort, used > 0 && `${cardNumber.format(used)} tok`].filter(Boolean).join(' · ')),
 							m.duty && el('div', { className: 'dshOrchSeatNote' }, m.duty),
 							el('div', { className: 'dshOrchMemberActions' }, action(m, 'select', 'orchTeamModel'), action(m, 'rename', 'orchTeamRename'),
-								m.busy && m.childId && action(m, 'stop', 'orchChatStop'), !m.busy && m.id !== 'main' && action(m, 'remove', 'orchTeamRemove')),
+								!m.busy && m.id !== 'main' && action(m, 'remove', 'orchTeamRemove')),
 							editor(m))
 					] }, m.id);
 				});
 			return el('div', { className: 'dshOrchSeatGroup dshOrchTeam' },
+				members.filter(m => m.busy || m.unread).map(m => react_jsx_runtime.jsxs('div', {
+					className: 'dshOrchWorkRow', children: [
+						el('span', null, m.name, ' · ', t(m.busy ? 'orchActRunning' : 'orchUnread')),
+						m.busy && m.childId && action(m, 'stop', 'orchChatStop')
+					]
+				}, m.id)),
 				wide ? rows : team && el('details', { className: 'dshOrchRoster' },
 					el('summary', null, t('orchManage'), ' · ', fill(t('orchTeamCount'), { n: members.length })), rows),
 				members.length < 12 && editing?.action !== 'add' && el('button', { type: 'button', disabled,
@@ -1898,7 +1933,7 @@ window.__ModuleLoader__.load({
 				return (u.uncachedInput ?? 0) + (u.output ?? 0) + (u.cacheSamples > 0 ? u.cacheRead ?? 0 : 0) + (u.writeSamples > 0 ? u.cacheWrite ?? 0 : 0);
 			};
 			const errorMessage = saveError || (state.error ? tr("orchReadFailed") : null);
-			const team = ready && showTeam(state.executors);
+			const team = ready && (showTeam(state.executors) || state.executors.some(m => m.busy || m.unread));
 			const goToChat = (childId, identity) => {
 				setOpen(false);
 				rootRef.current?.querySelector('.dshOrchSeatTrigger')?.focus();
@@ -1918,7 +1953,8 @@ window.__ModuleLoader__.load({
 						setQuery("");
 						setSaveError(null);
 					},
-					children: [/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
+					children: [store.board && react_jsx_runtime.jsx(WorkBadge, { board: store.board, t: tr }, sessionId),
+					/* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
 						className: "dshOrchSeatText",
 						children: label
 					}), /* @__PURE__ */ (0, react_jsx_runtime.jsx)("span", {
@@ -2836,6 +2872,12 @@ window.__ModuleLoader__.load({
 .dshOrchSeatTrigger:focus-visible{box-shadow:0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary))}
 .dshOrchSeatTrigger:disabled{color:var(--dsw-alias-label-dimmed);cursor:default}
 .dshOrchSeatTrigger[data-active]{color:var(--dsw-alias-label-primary);font-weight:600}
+.dshOrchWorkSummary{font-size:12px;line-height:18px;font-weight:550;font-variant-numeric:tabular-nums;border-radius:6px;padding:1px 6px;color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,currentColor 9%,transparent);white-space:nowrap}
+.dshOrchWorkSummary[data-phase=review]{color:var(--dsw-alias-label-primary);background:color-mix(in srgb,#e29718 18%,transparent)}
+.dshOrchWorkSummary[data-phase=offline]{color:var(--dsw-alias-label-secondary)}
+.dshOrchSeatTrigger .dshOrchWorkSummary{flex:none;box-sizing:border-box;max-width:calc(100% - 18px);overflow:hidden;text-overflow:ellipsis}
+.dshOrchWorkRow{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 8px;font-size:13px;overflow-wrap:anywhere}
+.dshOrchWorkRow .dshOrchTeamAction{flex:none;color:var(--dsw-alias-label-primary);border:1px solid var(--dsw-alias-border-l1)}
 .dshOrchSeatText{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dshOrchSeatFlag{flex:none;color:var(--dsw-alias-label-caption);font-size:12px}
 .dshOrchSeatChevron{flex:none;width:12px;height:12px;transition:transform .12s ease}
