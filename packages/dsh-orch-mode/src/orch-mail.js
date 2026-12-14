@@ -65,7 +65,7 @@ export function mailbox(team, pending) {
     reserve(session,callId,finished)
     return {running,results:finished.map(row=>row.receipt)}
   }
-  async function wait(session,mode,signal,callId,{target,timeoutMs}={}) {
+  async function wait(session,mode,signal,callId,{target,timeoutMs,interruption}={}) {
     // One deadline across partial completions. A timeout never aborts the job.
     const deadline=timeoutMs===undefined ? Infinity : performance.now()+timeoutMs
     for (;;) {
@@ -84,9 +84,11 @@ export function mailbox(team, pending) {
       if (mode==='poll') return {running,ready:finished.map(({receipt:{executor,task,status}})=>({executor,task,status}))}
       const ready=!jobs.length || (mode!=='all' && finished.length>0)
       const remaining=deadline-performance.now()
-      if (ready || remaining<=0) {
+      const interrupted=interruption?.requested===true
+      if (ready || interrupted || remaining<=0) {
         reserve(session,callId,finished)
-        return {running,results:finished.map(({receipt})=>receipt),...(timeoutMs!==undefined && {timedOut:!ready})}
+        return {running,results:finished.map(({receipt})=>receipt),...(timeoutMs!==undefined && {timedOut:!ready && !interrupted}),
+          ...(interrupted && {interrupted:true,reason:'user-message'})}
       }
       let abort,timer
       const wake=new Promise((resolve,reject)=>{
@@ -94,6 +96,7 @@ export function mailbox(team, pending) {
         signal?.addEventListener('abort',abort,{once:true})
         if (Number.isFinite(remaining)) timer=setTimeout(resolve,Math.ceil(remaining))
       })
+      if (interruption) jobs.push(interruption.promise)
       try { await Promise.race([...jobs,wake]) }
       finally { clearTimeout(timer); signal?.removeEventListener('abort',abort) }
     }

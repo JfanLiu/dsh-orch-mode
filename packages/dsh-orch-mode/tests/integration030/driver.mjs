@@ -65,6 +65,13 @@ class Mock extends LlmAdapter {
       }
       if(prior==='red-job') {
         assert.ok(last.includes('running'),last)
+        return call('interrupt-red','orch_wait',{mode:'target',executor:'Red',timeout_ms:10000})
+      }
+      if(prior==='interrupt-red') {
+        const reply=JSON.parse(previous.content[0].text)
+        assert.ok(reply.interrupted && !reply.timedOut && reply.running.includes('Red'),last)
+        assert.equal(req.messages.filter(m=>m.source?.kind==='user' && JSON.stringify(m.content).includes('CHANGE_PRIORITY')).length,1)
+        console.log('ORCH_LIVE_FOLLOWUP_INTERRUPTS_WAIT_OK')
         return call('wait-red-briefly','orch_wait',{mode:'target',executor:'Red',timeout_ms:10})
       }
       if(prior==='wait-red-briefly') {
@@ -389,8 +396,22 @@ async function run(ctx, adapter) {
   assert.equal((await rpc('rename',{executor:'Blue',name:'Red'})).ok,false)
   assert.equal((await rpc('remove',{executor:'main'})).ok,false)
   console.log('ORCH_ROSTER_OK')
+  const originalWait=adapter.host.wait
+  const change=createUserMessage({content:[say('CHANGE_PRIORITY')],source:{kind:'user'}})
+  adapter.host.wait=function(...args){
+    const waiting=originalWait.apply(this,args)
+    if(args[3]==='interrupt-red') setImmediate(()=>agent.followup(change))
+    return waiting
+  }
   agent.followup(createUserMessage({content:[say('请并行验证两个会话')],source:{kind:'user'}}))
   await agent.whenIdle()
+  adapter.host.wait=originalWait
+  const eventsAfter=[]
+  for(let i=0;i<agent.session.seq;i++)eventsAfter.push(agent.session.eventAt(i))
+  const changedAt=eventsAfter.findIndex(e=>e.type==='user/message' && e.data.id===change.id)
+  const waitingAt=eventsAfter.findIndex(e=>e.type==='tool/call' && e.data.callId==='interrupt-red')
+  assert.ok(waitingAt>=0 && changedAt>waitingAt && !eventsAfter.slice(waitingAt,changedAt).some(e=>e.type==='turn/end'))
+  assert.equal(eventsAfter.filter(e=>e.type==='user/message' && e.data.id===change.id).length,1)
   if (adapter.failures.length) throw adapter.failures[0]
   assert.equal(adapter.kids.size,2);assert.equal(adapter.plannerCalls,12)
   const board=await adapter.host.rpc('orch/board',{sessionId:parent})

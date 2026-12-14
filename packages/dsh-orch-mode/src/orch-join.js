@@ -19,6 +19,30 @@ export function joinScope({mail,team,storeFor,busy,pending,live=()=>true,armed=(
   const automatic=new WeakMap(), dirty=new WeakSet(), stopped=new WeakSet(), parked=new WeakMap()
   const scheduled=new WeakSet()
   function nudge(agent) { parked.get(agent)?.() }
+  const waits=new WeakMap(), moving=new WeakSet()
+  const human=m=>m?.source?.kind==='user' && m.content?.length>0
+  function inserted(agent,message) {
+    nudge(agent)
+    if(!human(message) || agent.status!=='running' || !live(agent)) return
+    const {session,inbox}=agent
+    if(!moving.has(agent) && inbox.nextTurn.some(m=>m.id===message.id)) {
+      // Let the host finish the original queue mutation. Use the same move as
+      // Web's manual steer; preserve message ID, origin and attachment handles.
+      queueMicrotask(()=>{
+        if(agent.status!=='running' || stopped.has(session) || !live(agent)) return
+        const current=inbox.nextTurn.find(m=>m.id===message.id)
+        if(!human(current)) return
+        moving.add(agent)
+        try {
+          if(inbox.remove(current.id)) {
+            try { agent.steer(current) }
+            catch { if(!inbox.nextStep.some(m=>m.id===current.id)) inbox.append('next-turn',current) }
+          }
+        } finally { moving.delete(agent) }
+      })
+    }
+    for(const gate of waits.get(session)??[]) {gate.requested=true;gate.resolve()}
+  }
   // Complete a synchronous snapshot only at a safe boundary. An explicit
   // orch_wait has already recorded (and acknowledged) its tool result there.
   function batch(session) {
@@ -70,7 +94,7 @@ export function joinScope({mail,team,storeFor,busy,pending,live=()=>true,armed=(
   function abort(session) {
     if (pending.size) for (const m of team.rows(session)) stop(session,m,true)
   }
-  function wait(session,mode='any',signal,callId,executor,timeoutMs) {
+  function wait(session,mode='any',signal,callId,executor,timeoutMs,agent) {
     signal?.throwIfAborted()
     if (!['any','all','target','poll','cancel'].includes(mode)) throw invalid('Unknown wait mode')
     if (['target','cancel'].includes(mode) && !executor) throw invalid('Specify one executor by name')
@@ -81,7 +105,15 @@ export function joinScope({mail,team,storeFor,busy,pending,live=()=>true,armed=(
     }
     const target=executor ? memberOf(storeFor(session),executor) : undefined
     if (mode==='cancel') stop(session,target,false)
-    return mail.wait(session,mode,signal,callId,{target,timeoutMs:timed ? timeoutMs??60000 : undefined})
+    if(!timed) return mail.wait(session,mode,signal,callId,{target})
+    // A user may have spoken during the model request that chose orch_wait.
+    // Interrupt the barrier only, never the tool context or the executor.
+    const gate=Promise.withResolvers(), inbox=agent?.inbox
+    gate.requested=!!(inbox?.nextStep.some(human) || inbox?.nextTurn.some(human))
+    const active=waits.get(session)??new Set()
+    active.add(gate);waits.set(session,active)
+    return mail.wait(session,mode,signal,callId,{target,timeoutMs:timeoutMs??60000,interruption:gate})
+      .finally(()=>active.delete(gate))
   }
   function observe(session,event) {
     if (event.type==='turn/start') stopped.delete(session)
@@ -123,5 +155,5 @@ export function joinScope({mail,team,storeFor,busy,pending,live=()=>true,armed=(
   function discard(agent,message) {
     if(automatic.get(agent.session)?.id===message.id) automatic.delete(agent.session)
   }
-  return {wait,observe,stopping,completed,beforeStep,idle,nudge,discard}
+  return {wait,observe,stopping,completed,beforeStep,idle,nudge,inserted,discard}
 }

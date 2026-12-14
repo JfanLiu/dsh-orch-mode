@@ -313,7 +313,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
   const mailJobs=new Map(), mail=mailbox(team,mailJobs)
   let disposed=false
   const join=joinScope({mail,team,storeFor,busy:sessionsBusy,pending:mailJobs,
-    live:agent=>!disposed && ctx.get?.('agents')?.get(agent.session.id)===agent && attached(agent.session),
+    live:agent=>!disposed && !agent.session.header?.parentSession && ctx.get?.('agents')?.get(agent.session.id)===agent && attached(agent.session),
     armed:agent=>{
       const goal=ctx.get?.('goals')?.get(agent)
       return goal?.phase==='active' && goal.activation==='armed'
@@ -485,7 +485,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       // Never fall back to the child's private or pre-upgrade notebook.
       return child ? this.context.scope(child,'task').execute({action:'memory'}) : {ok:true,note:''}
     },
-    wait(agent,mode,signal,callId,executor,timeoutMs) { return join.wait(requireSession(agent.session),mode,signal,callId,executor,timeoutMs) },
+    wait(agent,mode,signal,callId,executor,timeoutMs) { return join.wait(requireSession(agent.session),mode,signal,callId,executor,timeoutMs,agent) },
     handoffs:join,
     stopping(payload) {
       const session=payload.agent.session

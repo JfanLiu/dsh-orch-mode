@@ -105,7 +105,7 @@ export function apply(ctx, config = {}) {
   }))
   ctx.tools.register(defineTool({
     name:'orch_wait',
-    description:'Optional synchronization only; default dispatch delivers results automatically. any (default): wait for one; all: wait for all; target: wait for a named executor. On timedOut, process partial results; running tasks continue. Never resubmit on timeout. poll: immediate status without consumption. cancel: stop one named delegation and collect its outcome.',
+    description:'Optional synchronization only; default dispatch delivers results automatically. any (default): wait for one; all: wait for all; target: wait for a named executor. On interrupted:true, address the new user message first. On timedOut or interruption, retain partial results; running tasks continue. Do not resubmit. poll: immediate status without consumption. cancel: stop one named delegation and collect its outcome.',
     parameters:{
       mode:{type:'string',enum:['any','all','target','poll','cancel']},
       executor:{type:'string',description:'Name for target/cancel; optional for poll.'},

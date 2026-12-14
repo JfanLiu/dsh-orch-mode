@@ -74,6 +74,44 @@ test('idle does not wait for all; cancelling one does not touch the others',asyn
   assert.deepEqual([...f.pending.keys()],['C']);c.resolve({status:'completed'});await f.pending.get('C')
 })
 
+const userMessage=id=>({id,source:{kind:'user'},content:[{type:'text',text:id}]})
+
+test('ordinary human followups move once in order; notices, deleted input and detached agents do not move',async()=>{
+  let live=true
+  const f=fixture({live:()=>live}),{agent,join}=f
+  const first=userMessage('first'), second=userMessage('second'), dropped=userMessage('dropped')
+  const notice={...userMessage('notice'),source:{kind:'orch-execution'}}
+  const nextTurn=[notice,first,second,dropped],nextStep=[]
+  agent.status='running';agent.inbox={nextTurn,nextStep,remove(id){const i=nextTurn.findIndex(m=>m.id===id);if(i<0)return false;nextTurn.splice(i,1);return true}}
+  agent.steer=m=>{nextStep.push(m);join.inserted(agent,m)}
+  for(const message of nextTurn) join.inserted(agent,message)
+  agent.inbox.remove(dropped.id);await tick()
+  assert.deepEqual(nextStep,[first,second]);assert.deepEqual(nextTurn,[notice])
+  nextTurn.push(dropped);join.inserted(agent,dropped);live=false;await tick()
+  assert.deepEqual(nextTurn,[notice,dropped]);assert.equal(nextStep.length,2)
+})
+
+test('human input releases all, preserves ready results, and never cancels unfinished work',async()=>{
+  const f=fixture(),a=f.start(0),b=f.start(1)
+  f.agent.status='running';f.agent.inbox={nextStep:[],nextTurn:[]}
+  const waiting=f.wait('all',undefined,10000)
+  a.resolve({status:'completed',text:'already done'});await f.pending.get('A')
+  const msg=userMessage('change');f.agent.inbox.nextStep.push(msg)
+  f.join.inserted(f.agent,msg)
+  const partial=await waiting
+  assert.equal(partial.interrupted,true);assert.equal(partial.timedOut,false)
+  assert.deepEqual(partial.running,['B']);assert.equal(partial.results[0].text,'already done');f.ack()
+  assert.ok(!f.busy.get('B').signal.aborted)
+  for(const mode of ['any','target']) {
+    const interrupted=await f.join.wait(f.session,mode,f.control.signal,'early',mode==='target'?'B':undefined,10000,f.agent)
+    assert.equal(interrupted.interrupted,true);assert.deepEqual(interrupted.results,[])
+  }
+  f.agent.inbox.nextStep=[]
+  const remaining=f.wait('any');f.join.inserted(f.agent,{...msg,source:{kind:'goal'}})
+  b.resolve({status:'completed',text:'later'})
+  const final=await remaining;assert.equal(final.interrupted,undefined);assert.deepEqual(final.results.map(r=>r.text),['later'])
+})
+
 test('armed goal yields on first handoff or user input, not on every idle round',async()=>{
   const f=fixture({armed:()=>true}),a=f.start(0),b=f.start(1)
   let ended=false
