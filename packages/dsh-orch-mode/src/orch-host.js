@@ -567,7 +567,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           const key = member ? team.key(session,member) : id
           if (['history','open','status'].includes(action)) {
             if (!current && ![...roster(main).map(m=>m.id),...(main.team()?.archived??[])].some(slot=>open(slotKey(id,slot)).activity.ownsChild(childId))) throw fault('invalid-input', 'Unknown executor session')
-            if (action === 'status') return {ok:true,value:{busy:current && sessionsBusy.has(key),archived:!current,name:member?.name,error:chatErrors.get(childId)}}
+            if (action === 'status') return {ok:true,value:{busy:current && sessionsBusy.has(key),archived:!current,name:member?.name,model:current ? executorRoute(db.selection()).model : undefined,error:chatErrors.get(childId)}}
             if (action === 'open') {
               const { executorAddress } = await import('./orch-address.js')
               return {ok:true,value:await executorAddress(ctx,id,childId,member?.name,signal)}
