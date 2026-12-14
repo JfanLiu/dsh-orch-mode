@@ -1,6 +1,6 @@
 # Antigravity ACP for DeepSeek Harness 0.3
 
-Version 0.2.1. After CLI replacement, check the running version in Settings → Antigravity ACP, not just the package list. Restart an idle host if the settings version is missing or stale. Only DSH-attributed default persona replacements are folded into the active prefix; custom notices and other policy updates are preserved. Tested against DSH 0.3.0-rc.1, Node 24.22.3 and Antigravity CLI 1.5.30. Each fresh MCP endpoint uses a distinct name and only that name is admitted. Do not install on DSH 0.2. This is a route to the official Antigravity CLI's stateful ACP agent, not a Gemini API client or a proxy.
+Version 0.2.2. After CLI replacement, check the running version in Settings → Antigravity ACP, not just the package list. Restart an idle host if the settings version is missing or stale. Only DSH-attributed default persona replacements are folded into the active prefix; custom notices and other policy updates are preserved. Tested against DSH 0.3.0-rc.1, Node 24.22.3 and Antigravity CLI 1.5.30. Each fresh MCP endpoint uses a distinct name and only that name is admitted. Do not install on DSH 0.2. This is a route to the official Antigravity CLI's stateful ACP agent, not a Gemini API client or a proxy.
 
 ## Setup
 
