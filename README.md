@@ -6,9 +6,14 @@ English | [简体中文](README.zh-CN.md)
 
 ## Intro
 
-A native **Planner + Multi-Executor** orchestration suite for **DeepSeek Harness (DSH) 0.3**, bundled with an optional official **Antigravity ACP** route adapter (`dsh-antigravity-acp`).
+**Not another rigid `planner → executor` script — a Freehand-inspired, multi-agent engineering workspace built natively on DeepSeek Harness (DSH) 0.3**, paired with an official **Antigravity ACP** route adapter (`dsh-antigravity-acp`).
 
-A strong **Planner** model understands intent, designs solutions, coordinates parallel work, and reviews outcomes (read-only by default), while up to 12 persistent **Executors** run commands, edit files, and report back asynchronously — each in its own isolated native DSH session.
+Most orchestrator plugins trap models inside brittle 1-to-1 blocking loops, heavy keyword gates, and bloated context ceremonies that kill prompt cache and freeze the conversation. **`dsh-orch-mode` flips that design**: keep the harness radically thin, and put all the power into persistent parallel specialists, zero-friction steering, and cache-stable memory:
+
+- **Persistent parallel specialist teams (up to 12 executors), not disposable subagents.** Every executor runs in its own persistent native DSH session with its own model and reasoning effort (mix DeepSeek, GPT, Claude, Gemini, or Antigravity ACP freely in one team). Dispatch non-blockingly, let idle Planners wake automatically via native inbox when handoffs land, interrupt or redirect Planner live mid-turn, or **jump directly into any executor's private chat** — with one-click sibling switching across the whole team.
+- **Freehand-inspired minimal harness & prompt-cache discipline.** Strip away rigid approval scripts and scattered pruning tools: both roles share a single quiet `mem` surface, Planner reads user intent and team authorization directly from conversation, and verified local working-set prefixes persist across resumes and restarts so upstream prompt caches stay warm — even across 131K ↔ 32K small-window switches without destructive whole-prefix summarization.
+- **Mission-control visibility built right into DSH Web.** Monitor 7+ concurrent executors effortlessly with a Cards/List **Executors Board**, flexible auto-wrapping colored tags, a collapsible diff **Activity Timeline**, 3-tab **Inline Execution Cards**, a clean 3-menu bottom composer bar with live per-role Token & Cache curves, and safe checkpoint-based **Web Session Forking**.
+- **First-class official Antigravity ACP 0.3 integration.** Unify normal chat and Orch roles under one `antigravity-acp` route with warm session parking, real WebP/image magic-byte detection, live Gemini / Claude·GPT quota & reset countdowns, and automatic compaction guards.
 
 ## Demo
 
