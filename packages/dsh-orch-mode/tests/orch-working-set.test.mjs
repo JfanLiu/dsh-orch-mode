@@ -72,6 +72,51 @@ const modern={...options,tools:[{name:'mem'}]}
 const exchange=(id,name,s)=>[{role:'assistant',content:[{type:'tool-call',id,name,arguments:'{}'}]},
   {role:'tool',toolCallId:id,content:[text(s)]}]
 
+test('rehydrate exact append-only prefix after disposal and database restart, not a moving tail',t=>{
+  const root=mkdtempSync(join(tmpdir(),'orch-prefix-'))
+  let ctx=createOrchContext({root})
+  t.after(()=>{ctx.dispose();rmSync(root,{recursive:true,force:true})})
+  const task=()=>ctx.scope('persistent','task')
+  const first=[old,user('a','prior brief','orch-planner'),ask,...exchange('check','read','sensitive-tool-output')]
+  task().execute({action:'memory',summary:'frozen checkpoint'},session)
+  const prefix=task().project(first,modern)
+  assert.ok(task().meter.workingSet && !prefix.includes(old))
+  task().execute({action:'memory',summary:'updated after projection'},session)
+  ctx.disposeSession('persistent')
+  const more=[...structuredClone(first),user('next','delegation two','orch-planner')]
+  const expected=[...prefix,more.at(-1)]
+  assert.deepEqual(task().project(more,modern),expected)
+  ctx.dispose();ctx=createOrchContext({root})
+  const third=user('third','delegation three','orch-planner')
+  const history=[...more,third]
+  assert.deepEqual(task().project(history,modern),[...expected,third])
+  assert.equal(task().execute({action:'memory'}).note,'updated after projection')
+  assert.doesNotMatch(JSON.stringify(ctx.scope('persistent','executor').project(history,modern)),/frozen checkpoint/)
+  assert.doesNotMatch(JSON.stringify(ctx.scope('other','task').project(history,modern)),/frozen checkpoint/)
+  for(const change of [{model:'different'},{maxTokens:1200},{system:'new policy'},{tools:[{name:'mem'},{name:'read'}]}]) {
+    task().project(history,modern)
+    ctx.disposeSession('persistent')
+    const result=task().project([...history,user('four','new instruction')],{...modern,...change})
+    assert.match(result.at(-1).content[0].text,/Orch working set/)
+  }
+  task().project(history,modern);ctx.disposeSession('persistent')
+  const replaced=[user('replacement','new first message'),...history.slice(1)]
+  assert.deepEqual(task().project(replaced,modern),replaced)
+})
+
+test('oversized brief reconstructs the exact excerpt and renewed pressure rolls the boundary',t=>{
+  const ctx=createOrchContext();t.after(()=>ctx.dispose())
+  const task=()=>ctx.scope('example','task')
+  const prefix=task().project([old],modern)
+  ctx.disposeSession('example')
+  assert.deepEqual(task().project([old,ask],modern),[...prefix,ask])
+  const next=[old,ask,user('massive','bulk '.repeat(8000)),user('end','last brief')]
+  const rebuilt=task().project(next,modern)
+  assert.match(rebuilt.at(-1).content[0].text,/Orch working set/)
+  ctx.disposeSession('example')
+  assert.deepEqual(task().project([...next,ask],modern),[...rebuilt,ask])
+})
+
 test('mem is quiet until pressure, warns once even in a tiny window and retains a stable compact prefix',t=>{
   for (const window of [2048,8192]) {
     const m=scope(t),cfg={...modern,contextWindow:window,maxTokens:window/8}

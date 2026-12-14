@@ -66,6 +66,12 @@ class Mock extends LlmAdapter {
       assert.ok(tools.includes('orch_work'), 'missing planner tools')
       assert.equal(tools.includes('bash') || tools.includes('pwsh'), n >= 2, 'unexpected shell exposure for planner policy')
       assert.ok(!asText(req).includes(secret), 'the planner received raw shell evidence')
+      if (n===29) return call('mixed-remove','orch_manage',{action:'remove',executor:'Sky'})
+      if (n===30) {
+        assert.equal(JSON.parse(previous.content[0].text).archived,true,last)
+        return call('mixed-create','orch_manage',{action:'create',executors:['math_brain','arch_brain'].map(name=>({name,model:'llm:orch-smoke/executor-b'}))})
+      }
+      if (n===31) {assert.ok(last.includes('math_brain') && last.includes('arch_brain'),last);return say('updated')}
       if (n===22) return call('rename-blue','orch_manage',{action:'rename',executor:'Blue',new_name:'Sky'})
       if (n===23) {assert.ok(last.includes('Sky') && !previous.isError,last);return say('renamed')}
       if (n===24) return call('recycle-sky','orch_manage',{action:'remove',executor:'Sky'})
@@ -246,8 +252,10 @@ async function pressureTest(ctx,adapter){
   assert.ok(!adapter.requests.some(([p,k])=>p===remote && k==='compaction'))
   const {registerMemTool}=await import('../../src/orch-mem.js')
   const childId='session-orch-pressure-child'
-  const child=await ctx.agents.create({sessionId:childId,meta:{parentSession:agent.id,origin:'subagent',delegationDepth:1,cwd:process.cwd()},agentOptions:{provider:remote,model:'test'},setup:async c=>{c.tools.restrict({allow:[]});registerMemTool(c,adapter.host,'executor',{direct:true})}})
+  const setup=async c=>{c.tools.restrict({allow:[]});registerMemTool(c,adapter.host,'executor')}
+  const child=await ctx.agents.create({sessionId:childId,meta:{parentSession:agent.id,origin:'subagent',delegationDepth:1,cwd:process.cwd()},agentOptions:{provider:remote,model:'test'},setup})
   adapter.host.executorSessions.add(childId)
+  adapter.host.taskSessions.add(childId)
   try {
     const index=adapter.requests.length
     for(let n=0;n<5;n++) {
@@ -263,7 +271,22 @@ async function pressureTest(ctx,adapter){
     assert.ok(!adapter.small[4].includes('recorded objective'))
     assert.ok(!adapter.requests.some(([,k])=>k==='compaction'))
     console.log('ORCH_CHILD_SMALL_WINDOW_OK')
-  } finally {adapter.host.executorSessions.delete(childId)}
+    await child.dispose()
+    adapter.host.context.disposeSession(childId)
+    for(const n of [1,2]) {
+      const handle=await ctx.agents.resume({resumeSessionId:childId,agentOptions:{provider:api,model:'test'},setup})
+      try {
+        const before=JSON.parse(adapter.small.at(-1))
+        const label='next delegation '+n
+        handle.agent.followup(createUserMessage({content:[say(label)],source:{kind:'orch-planner'}}))
+        await handle.agent.whenIdle()
+        const after=JSON.parse(adapter.small.at(-1))
+        assert.ok(JSON.stringify(after).includes(label))
+        assert.ok(JSON.stringify(after.slice(0,before.length))===JSON.stringify(before),'executor prefix changed after resume '+n)
+      } finally {await handle.dispose()}
+    }
+    console.log('ORCH_RESUME_PREFIX_OK')
+  } finally {adapter.host.executorSessions.delete(childId);adapter.host.taskSessions.delete(childId)}
   console.log('ORCH_ACP_PRESSURE_OK')
 }
 async function run(ctx, adapter) {
@@ -467,6 +490,10 @@ async function run(ctx, adapter) {
   assert.equal(restored.model,blue.model);assert.deepEqual(restored.tags,blue.tags)
   assert.equal((await adapter.host.manage(agent,{action:'list',archived:true})).archived.length,0)
   console.log('ORCH_RECYCLE_RESTORE_OK')
+  const updated=await editRoster('按刚才的方案，回收执行者 Sky。创建两个执行者 math_brain 和 arch_brain，都用 executor-b。')
+  assert.ok(!updated.some(m=>m.name==='Sky'))
+  assert.deepEqual(updated.slice(-2).map(m=>[m.name,m.model]),[['math_brain','executor-b'],['arch_brain','executor-b']])
+  console.log('ORCH_MIXED_ROSTER_OK')
   await ctx.sessions.flush(agent.session)
   console.log('ORCH_NATIVE_TWO_TURNS_OK')
 }

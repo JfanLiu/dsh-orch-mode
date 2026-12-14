@@ -87,6 +87,7 @@ export function workingSet({session,view,source,note,size,budget,base,completedR
   // system/developer message. Prefix the live instruction, not a tool result.
   const wrap=(content,extra)=>({...current,content:[text(guide+extra+'\n[Current request follows]'),...content]})
   if (!Array.isArray(current.content)) return
+  let excerptChars=0
   let latest=wrap(current.content,memo)
   if (strict && used+cost(latest)>budget) return
   if (used+cost(latest)>budget && memo) latest=wrap(current.content,modern ? '\n[Prior note: mem load.]' : '\n[Prior note: context action=memory.]')
@@ -96,8 +97,8 @@ export function workingSet({session,view,source,note,size,budget,base,completedR
     const raw=current.content.map(b=>b.text).join('\n')
     for(let chars=4096;chars>=128;chars=Math.floor(chars/2)) {
       if(raw.length<=chars*2) continue
-      const excerpt=raw.slice(0,chars)+'\n[…omitted…]\n'+raw.slice(-chars)
-      latest=wrap([text(excerpt.toWellFormed())],`\n[Incomplete request. Read ${read(seq)} in pages before acting. Do not infer missing instructions.]`)
+      excerptChars=chars
+      latest=wrap(excerpt(raw,chars),`\n[Incomplete request. Read ${read(seq)} in pages before acting. Do not infer missing instructions.]`)
       if (used+cost(latest)<=budget) break
     }
   }
@@ -111,6 +112,25 @@ export function workingSet({session,view,source,note,size,budget,base,completedR
     if(used+price>Math.min(fill,budget)) continue
     for(const i of group) put(i,view[i])
   }
-  const messages=[...selected].sort(([i],[j])=>i-j).map(([,m])=>m)
-  return {messages,used,omitted:view.length-selected.size}
+  const indices=[...selected.keys()].sort((a,b)=>a-b)
+  const messages=indices.map(i=>selected.get(i))
+  // Freeze the guide (including the note at this boundary), never the payloads.
+  const recipe={indices,head,guide:latest.content[0].text,excerptChars}
+  return {messages,used,omitted:view.length-selected.size,recipe}
+}
+
+function excerpt(raw,n) {
+  return [text((raw.slice(0,n)+'\n[…omitted…]\n'+raw.slice(-n)).toWellFormed())]
+}
+
+// Caller has verified the entire original source prefix, route and input budget.
+export function restoreWorkingSet(source,{indices,head,guide,excerptChars},count) {
+  if (!Array.isArray(indices) || !indices.includes(head) || !task(source[head]) ||
+      indices.some((i,k)=>!Number.isSafeInteger(i) || i<0 || i>=count || (k>0 && i<=indices[k-1]))) return
+  return indices.map(i=>{
+    const msg=source[i]
+    if(i!==head) return msg
+    const content=excerptChars ? excerpt(msg.content.map(b=>b.text).join('\n'),excerptChars) : msg.content
+    return {...msg,content:[text(guide),...content]}
+  })
 }

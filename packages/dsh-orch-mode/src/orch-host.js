@@ -4,7 +4,7 @@ import { setTags, trackRun, cleanTask } from './orch-board.js'
 import { backgroundAllowed, joinScope } from './orch-join.js'
 import { mailbox } from './orch-mail.js'
 import { createMembers } from './orch-members.js'
-import { MAIN, roster, memberOf, slotKey, updateGrant } from './orch-team.js'
+import { MAIN, MAX_TEAM, roster, memberOf, slotKey } from './orch-team.js'
 import { buildCandidateQueue, classifyFailure, createPoolDefaults, healthRecord, normalizePool, validRole } from './orch-failover.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
@@ -492,10 +492,10 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       }
       if (args.action==='tag') return {updated:setTags(storeFor(session),args.executors)}
       await directory.refresh()
-      if (args.action==='create') team.add(session,agent,args.executors,args.group===true)
+      if (args.action==='create') team.add(session,agent,args.executors,args.group!==false)
       else if (args.action!=='list') throw fault('invalid-input','Expected list, create, tag, rename, remove or restore')
       const now=Date.now()
-      return { max:storeFor(session).team()?.max,executors:team.list(session,agent).map(member=>{
+      return { max:MAX_TEAM,executors:team.list(session,agent).map(member=>{
         const {name,duty,selection,busy,intervened,unread,tags,status,task,startedAt,finishedAt}=member
         const end=finishedAt ?? (busy ? now : undefined)
         const progress=startedAt && end ? {elapsed_ms:Math.max(0,end-startedAt),...team.dbFor(session,member).activity?.progress?.()} : undefined
@@ -515,7 +515,6 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       if (!attached(session)) return
       join.observe(session,event)
       if (event.type === 'tool/result') mail.acknowledge(session,event.data.message)
-      if (event.type === 'user/message') updateGrant(storeFor(session),event)
       if (event.type === 'step/start') plannerRunning.add(session)
       if (event.type === 'turn/end') pendingPlanner.delete(session)
       if (['assistant/attempt', 'assistant/message', 'tool/call', 'turn/end', 'step/end'].includes(event.type)) plannerRunning.delete(session)

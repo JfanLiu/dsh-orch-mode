@@ -1,4 +1,4 @@
-import { workingSet } from './orch-working-set.js'
+import { workingSet, restoreWorkingSet } from './orch-working-set.js'
 import { history, notebook } from './orch-archive.js'
 import { managesOwnContext } from './orch-context-policy.js'
 import { createHash } from 'node:crypto'
@@ -111,6 +111,33 @@ function createScope(key, db, hints = {}) {
   let catalog = new Map(), originals = new Map(), meter = null, cache = hints.cache ?? null
   let anchor = hints.anchor, pending, routeKey = hints.routeKey, clipBudget = hints.clipBudget
   const book=notebook(db,key)
+  // One disposable projection per session/role. Never retain old requests, tool
+  // outputs, attachments or reasoning across handles. Only write on a rebuild.
+  const saved=db.prepare('SELECT plan,checksum FROM working_sets WHERE scope=?').get(key)
+  let durable=!!saved
+  function forgetPrefix() {
+    compact=undefined
+    if(durable) db.prepare('DELETE FROM working_sets WHERE scope=?').run(key)
+    durable=false
+  }
+  if(saved) {
+    if(digest(saved.plan)===saved.checksum) {
+      const plan=JSON.parse(saved.plan)
+      if(plan.version===1 && positive(plan.count)) {
+        compact=plan
+        routeKey=plan.route
+        clipBudget=plan.budget
+        if(hints.routeKey!==routeKey || hints.clipBudget!==clipBudget) warned=plan.warned
+      }
+    }
+    if(!compact) forgetPrefix()
+  }
+  function persistPrefix(recipe) {
+    const {count,signature,omitted,rescue}=compact
+    const plan=JSON.stringify({version:1,route:routeKey,budget:clipBudget,count,signature,omitted,rescue,warned,recipe})
+    db.prepare('INSERT OR REPLACE INTO working_sets(scope,plan,checksum) VALUES(?,?,?)').run(key,plan,digest(plan))
+    durable=true
+  }
   function execute(args,session) {
     if (args?.action==='history') return history(session,args)
     if (args?.action==='memory') return book.access(args.summary,session)
@@ -169,7 +196,7 @@ function createScope(key, db, hints = {}) {
       if (edit) edits.set(id, edit)
       else edits.delete(id)
     }
-    if (changes.size) compact = anchor = undefined
+    if (changes.size) { forgetPrefix(); anchor=undefined }
     if (reset) clips.clear()
     return { ok: true, action, count: changes.size, applies: 'next request',
       ...(action === 'restore' ? { notice: 'Edits cleared. Pressure can still hide the original. Use context read for a page.' } : {}) }
@@ -182,7 +209,8 @@ function createScope(key, db, hints = {}) {
     if (routeKey !== route) {
       routeKey = route
       clips.clear()
-      compact = anchor = pending = undefined
+      forgetPrefix()
+      anchor = pending = undefined
       warned = false
       cache = null
     }
@@ -199,7 +227,8 @@ function createScope(key, db, hints = {}) {
     const budget = window ? Math.max(0, window - reserve) : Infinity
     if (budget !== clipBudget) {
       clips.clear()
-      compact = undefined
+      forgetPrefix()
+      anchor=pending=undefined
       warned = false
       clipBudget = budget
     }
@@ -236,7 +265,13 @@ function createScope(key, db, hints = {}) {
     const signature = hash.digest('hex')
     // A failed retry may be submitted again unchanged. Only carry a rescue
     // projection forward once the transcript actually progressed.
-    if (!reuse || !archiveSession || (compact?.rescue && compact.count===messages.length)) compact=undefined
+    if (compact && (!reuse || !archiveSession || (compact.rescue && compact.count===messages.length))) {
+      forgetPrefix(); anchor=pending=undefined; adjustment=0; warned=false
+    }
+    if (compact && !compact.messages) {
+      compact.messages=restoreWorkingSet(messages,compact.recipe,compact.count)
+      if (!compact.messages) { forgetPrefix(); adjustment=0; warned=false }
+    }
     const active=compact ? [...compact.messages,...view.slice(compact.count)] : view
     const fixed = base + active.reduce((n, m) => n + (m.role === 'tool' ? 0 : size(m)), 0)
     let used = base + active.reduce((sum,m)=>sum+size(m),0) + adjustment
@@ -253,6 +288,7 @@ function createScope(key, db, hints = {}) {
         pending=anchor=undefined
         compact={count:messages.length,signature,messages:projected.messages,omitted:projected.omitted,rescue}
         warned=projected.used>=budget*0.80
+        if(modern && Number.isFinite(budget)) persistPrefix(projected.recipe)
         meter={estimated:true,used:projected.used,window,reserve,available:budget-projected.used,cache,offloaded:0,
           overBudget:false,workingSet:true,omitted:projected.omitted,fullEstimate:used}
         return projected.messages
@@ -367,7 +403,8 @@ export function createOrchContext({ root } = {}) {
         db = new DatabaseSync(file)
         db.exec(`PRAGMA busy_timeout=3000; CREATE TABLE IF NOT EXISTS edits(
           scope TEXT, id TEXT, chars INTEGER, note TEXT, PRIMARY KEY(scope,id));
-          CREATE TABLE IF NOT EXISTS notebooks(scope TEXT PRIMARY KEY,note TEXT NOT NULL,through INTEGER NOT NULL)`)
+          CREATE TABLE IF NOT EXISTS notebooks(scope TEXT PRIMARY KEY,note TEXT NOT NULL,through INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS working_sets(scope TEXT PRIMARY KEY,plan TEXT NOT NULL,checksum TEXT NOT NULL)`)
       }
       scopes.set(key, createScope(key, db, recent.get(key)))
       recent.delete(key)
