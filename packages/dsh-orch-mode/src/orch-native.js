@@ -100,7 +100,8 @@ export async function runNativeExecutor(request) {
           store.record({...action,phase:'started'})
         } else pending.set(d.callId,{})
         toolCalls++
-        if (!limited && (toolCalls > (limits.maxToolCalls ?? 80) || iterations >= (limits.maxIterations ?? 60))) {
+        // Delegation budgets do not apply to a user's direct conversation.
+        if (!request.direct && !limited && (toolCalls > (limits.maxToolCalls ?? 80) || iterations >= (limits.maxIterations ?? 60))) {
           limited = true
           queueMicrotask(stop)
         }

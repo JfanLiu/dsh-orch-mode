@@ -259,6 +259,39 @@ test('v018 real-time token usageSeries merges planner & executor timestamps, sup
   }
 })
 
+test('usageSeries aggregates executor samples across all named team members to match usage totals', async () => {
+  const events = [
+    { seq: 0, time: 1_000, type: 'assistant/message', data: { turn: 1, step: 1, usage: { inputTokens: 200, outputTokens: 50 } } },
+  ]
+  const f = makeFixture({ events })
+  try {
+    const mainDb = openOrchStore(f.root, f.session.id)
+    mainDb.saveTeam({
+      members: [
+        { id: 'main', name: 'Alpha', createdAt: 100 },
+        { id: 'slot-2', name: 'Beta', createdAt: 200 },
+      ],
+    })
+    mainDb.recordUsage('executor', { requestId: 'main-exec-1', at: 2_000, usage: { inputTokens: 300, outputTokens: 100 } })
+    mainDb.close()
+    const { slotKey } = await import('../src/orch-team.js')
+    const betaDb = openOrchStore(f.root, slotKey(f.session.id, 'slot-2'))
+    betaDb.recordUsage('executor', { requestId: 'beta-exec-1', at: 3_000, usage: { inputTokens: 1500, outputTokens: 500 } })
+    betaDb.close()
+
+    const s = await f.host.rpc('orch/state', { sessionId: f.session.id })
+    assert.equal(s.ok, true)
+    const series = s.value.usageSeries
+    assert.equal(series.length, 3)
+    // t=1000 planner +250, t=2000 main executor +400, t=3000 beta executor +2000 -> total executor 2400
+    assert.deepEqual(series.at(-1), { at: 3_000, planner: 250, executor: 2400, total: 2650 })
+    const execTotal = s.value.usage.executor.uncachedInput + s.value.usage.executor.output
+    assert.equal(series.at(-1).executor, execTotal)
+  } finally {
+    f.cleanup()
+  }
+})
+
 test('v018 client.js loads cleanly into DSH module loader without syntax or registration errors', () => {
   const src = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   let loaded = null
