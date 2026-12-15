@@ -11,7 +11,7 @@
 核心就 5 件事：
 
 1. **编排与执行分离**：编排用强模型把控方向，执行用轻量/便宜模型干活——省 Token，而且长程任务不漂移。
-2. **Freehand 式上下文管理**：极简记忆工具（`mem`）+ 本地工作集，长会话不用担心丢失记忆。
+2. **Freehand 式上下文管理**：编排模型自行管理上下文，长会话不用担心丢失记忆。
 3. **DSH + Freehand 高效缓存命中**：跨委派/跨进程稳住请求前缀，再也不用担心 Token 用完了——**用不完，根本用不完**。
 4. **聊 idea、拉团队、异步解通用任务**：直接和编排者沟通想法，按需创建多个持久执行者并行干活、异步返回结果，面向各类通用长程任务。
 5. **AutoResearch 实战利器**：为多线科研实验、代码迭代与长周期复杂推进打磨。
@@ -68,19 +68,26 @@
 
 依赖 DeepSeek Harness **`>=0.3.0-rc.1 <0.4.0-0`**（已在 `0.3.0-rc.1`、Node `>=24.22.3` 验证），不要在 `0.2.x` 上强行绕过版本检查。
 
-1. 前往 [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) 下载 `acp-orch-<版本号>.zip`，解压外层 ZIP（**不要**解压里面的 `.tgz`）。
-2. 打开 DSH 的 **插件 → 添加插件**，填入 `dsh-orch-mode-<版本号>.tgz` 的绝对路径并安装*（仅用原生模型装这一个包即可）*。
-3. *（可选）* 需要 Antigravity ACP 模型时，同样安装 `dsh-antigravity-acp-<版本号>.tgz`。
+### 命令行一键安装（推荐）
 
-也可以用命令行安装：
+直接复制运行即可（Web 端用 `--profile web`，桌面端用 `--profile desktop`，桌面端需先完全退出再执行）：
 
 ```bash
-dsh plugin --profile <web|desktop> add /你的绝对路径/dsh-orch-mode-<版本号>.tgz
+# 安装 Orch 编排插件（仅用 DSH 原生模型装这一个即可）
+dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.4/dsh-orch-mode-0.2.4.tgz
+
 # 可选：安装 Antigravity ACP 适配器
-dsh plugin --profile <web|desktop> add /你的绝对路径/dsh-antigravity-acp-<版本号>.tgz
+dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.4/dsh-antigravity-acp-0.2.4.tgz
 ```
 
-升级旧版时请先在插件管理器移除同名旧包（不删会话文件），再装新包；若设置页仍显示旧版本，重启空闲宿主即可。更详细的步骤与 SHA-256 校验见 [INSTALL.zh-CN.md](INSTALL.zh-CN.md)。
+安装完成后重启 DSH 即可使用。升级新版时，将 URL 中的 `v0.2.4` / `0.2.4` 换成 [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) 最新版本号重新执行即可（如遇旧版冲突先 `dsh plugin --profile <web|desktop> remove dsh-orch-mode` 再 `add`，不会删除会话文件）。
+
+### 通过 DSH 界面 / 离线包安装
+
+1. 前往 [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) 下载 `acp-orch-<版本号>.zip`，解压外层 ZIP（**不要**解压里面的 `.tgz`）。
+2. 打开 DSH 的 **插件 → 添加插件**，填入 `dsh-orch-mode-<版本号>.tgz` 的绝对路径（或直接粘贴上方 `.tgz` 链接）并安装；需要 Antigravity ACP 时同法安装 `dsh-antigravity-acp-<版本号>.tgz`。
+
+更详细的步骤与 SHA-256 校验见 [INSTALL.zh-CN.md](INSTALL.zh-CN.md)。
 
 ## 用法
 

@@ -11,7 +11,7 @@ A multi-executor orchestration mode for **DeepSeek Harness 0.3** — built as a 
 Five things it is built around:
 
 1. **Planner / Executor split:** Strong model on orchestration and judgment, fast/cheap model on execution — saves tokens and keeps long-horizon tasks from drifting.
-2. **Freehand-style context management:** A single quiet `mem` tool + local working sets so long sessions never lose memory.
+2. **Freehand-style context management:** Inspired by Freehand — the orchestrator manages its own context, so long sessions never lose memory.
 3. **High prompt-cache hit rates (DSH + Freehand):** Stable prefixes reused across delegations and restarts — stop worrying about burning through your quota; **you genuinely won't run out**.
 4. **Brainstorm ideas, spin up executors, solve general tasks:** Talk naturally with the Planner, launch multiple persistent executors that run asynchronously and report back — built for general long-horizon work, not just coding.
 5. **Built for AutoResearch:** Tailored for multi-track experiments, iterative engineering, and long-running research workloads.
@@ -68,19 +68,26 @@ Jump straight into any member's native session and switch between sibling execut
 
 Requires DeepSeek Harness **`>=0.3.0-rc.1 <0.4.0-0`** (tested on `0.3.0-rc.1`, Node `>=24.22.3`). Do not bypass compatibility checks on `0.2.x`.
 
-1. Download `acp-orch-<version>.zip` from [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) and unzip the outer `.zip` (**do not** unzip the inner `.tgz` files).
-2. In DSH, open **Plugins → Add Plugin** and install `dsh-orch-mode-<version>.tgz` *(enough for all native DSH models)*.
-3. *(Optional)* Install `dsh-antigravity-acp-<version>.tgz` the same way to enable Antigravity ACP models.
+### One-line CLI Install (Recommended)
 
-Or install via CLI:
+Copy and run directly (use `--profile web` for Web, or `--profile desktop` for Desktop after fully quitting Desktop):
 
 ```bash
-dsh plugin --profile <web|desktop> add /absolute/path/to/dsh-orch-mode-<version>.tgz
+# Install Orch mode (sufficient for all native DSH models)
+dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.4/dsh-orch-mode-0.2.4.tgz
+
 # Optional: Antigravity ACP adapter
-dsh plugin --profile <web|desktop> add /absolute/path/to/dsh-antigravity-acp-<version>.tgz
+dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.4/dsh-antigravity-acp-0.2.4.tgz
 ```
 
-When upgrading, remove the previous version in Plugin Manager first (sessions are preserved), install the new `.tgz`, and restart DSH if the running version looks stale. See [INSTALL.zh-CN.md](INSTALL.zh-CN.md) for detailed Chinese instructions and SHA-256 verification.
+Restart DSH after installing. To upgrade later, replace `v0.2.4` / `0.2.4` with the latest tag from [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) (if replacing an older version conflicts, run `dsh plugin --profile <web|desktop> remove dsh-orch-mode` first — sessions are preserved).
+
+### Via DSH UI / Offline Archive
+
+1. Download `acp-orch-<version>.zip` from [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) and unzip the outer `.zip` (**do not** unzip the inner `.tgz` files).
+2. In DSH, open **Plugins → Add Plugin** and install `dsh-orch-mode-<version>.tgz` (or paste the `.tgz` URL above); install `dsh-antigravity-acp-<version>.tgz` the same way if needed.
+
+See [INSTALL.zh-CN.md](INSTALL.zh-CN.md) for detailed Chinese instructions and SHA-256 verification.
 
 ## Usage
 
