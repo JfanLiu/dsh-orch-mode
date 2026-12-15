@@ -267,7 +267,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       resetRevision: db.revision(),
       activeRole: executors.some(m=>m.busy) ? 'executor' : plannerRunning.has(session) ? 'planner' : null,
       usage: { planner: addUsage(meter(session), aux.planner), executor: executors.slice(1).reduce((total,m)=>addUsage(total,m.usage),aux.executor) },
-      usageSeries: buildUsageSeries(meter.series(session), db.usageSeries()),
+      usageSeries: buildUsageSeries(meter.series(session), [...db.usageSeries(), ...executors.slice(1).flatMap(m => team.dbFor(session, m).usageSeries().filter(p => p.role === 'executor'))]),
       plannerPolicy: plannerPolicy(session),
       toolStats: db.plannerStats(),
     }

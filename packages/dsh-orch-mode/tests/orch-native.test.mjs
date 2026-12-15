@@ -37,6 +37,35 @@ test('nonzero shell exits are errors; same agent and tool step apply to executio
   assert.deepEqual(JSON.parse(calls[0].calls[0].arguments), {command:'exit 7', description:'Executor shell'})
 })
 
+test('direct chat crosses both delegation limits; planner tasks still stop at each cap', async () => {
+  for (const [direct, limits, expected] of [[true, {}, null], [false, {}, 'max_iterations'], [false, {maxToolCalls:2}, 'max_tool_calls']]) {
+    const {request} = fixture()
+    const host = {executorSessions:new Set(), context:{scope:()=>({})}}
+    const session = {id:'C',header:{parentSession:'P'}}
+    let onEvent, guard, cancelled = 0, seq = 0
+    const emit = (type,data)=>onEvent(session,{type,data,seq:++seq})
+    const scope = {tools:{register(){},restrict(){},guard(fn){guard=fn}},systemPrompt:{section(){}},on(_,fn){onEvent=fn}}
+    const child = {session,model:{select(){}},followup(){},cancel(){cancelled++},async whenIdle(){
+      for (let i=1;i<=81;i++) {
+        emit('assistant/message',{message:{content:[]}})
+        emit('tool/call',{name:'mem',callId:String(i)})
+        if (guard({agent:child,name:'mem'})) break
+        emit('tool/result',{message:{toolCallId:String(i)}})
+      }
+      await Promise.resolve()
+      if (!cancelled) emit('assistant/message',{message:{content:[{type:'text',text:'done'}]}})
+      emit('turn/end',{reason:{kind:cancelled?'aborted':'completed'}})
+    }}
+    const agents = {async resume(opts){await opts.setup(scope,child);return {agent:child,dispose(){}}}}
+    const result = await runNativeExecutor({...request,ctx:{agents,dshOrchMode:host},direct,limits,
+      context:()=>({}),instruction:'test',store:{getChild:()=>session.id,record(){}}})
+    assert.equal(result.status,expected?'limited':'completed')
+    assert.equal(result.limitReason,expected??undefined)
+    assert.equal(cancelled,expected?1:0)
+    assert.equal(result.toolCalls,direct?81:limits.maxToolCalls?3:60)
+  }
+})
+
 test('a mismatched persisted child is rejected before submitting a brief', async () => {
   const {request} = fixture()
   const host = {executorSessions:new Set()}
