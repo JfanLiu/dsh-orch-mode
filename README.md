@@ -1,141 +1,173 @@
-# dsh-orch-mode
+<div align="center">
+  <img src="assets/icon-180.png" alt="dsh-orch-mode" width="108" />
 
-[![Release](https://github.com/JfanLiu/dsh-orch-mode/actions/workflows/release.yml/badge.svg)](https://github.com/JfanLiu/dsh-orch-mode/actions/workflows/release.yml) [![GitHub Release](https://img.shields.io/github/v/release/JfanLiu/dsh-orch-mode)](https://github.com/JfanLiu/dsh-orch-mode/releases) [![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.1-blue)](#install) [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+  <h1>dsh-orch-mode</h1>
 
-English | [简体中文](README.zh-CN.md)
+  <p><b>DeepSeek Harness 0.3 多执行者并行编排模式 × Freehand 上下文自管理</b><br/>强模型把关、弱模型干活，长程不漂移、缓存高命中，面向 AutoResearch 与通用长程任务</p>
 
-## Intro
+  <p>
+    <a href="#安装">快速安装</a> ·
+    <a href="#为什么选-dsh-orch-mode">核心对比</a> ·
+    <a href="#界面一览">界面演示</a> ·
+    <a href="#典型实战场景">实战场景</a> ·
+    <a href="#antigravity-acpdsh-antigravity-acp">Antigravity ACP</a>
+  </p>
 
-A multi-executor orchestration mode for **DeepSeek Harness 0.3** — built as a workhorse for **AutoResearch** and long-horizon workflows — shipped alongside an official **Antigravity ACP** adapter (`dsh-antigravity-acp`).
+  <p><strong>简体中文</strong> | <a href="README_EN.md">English</a></p>
 
-Five things it is built around:
+  <p>
+    <a href="https://github.com/JfanLiu/dsh-orch-mode/actions/workflows/release.yml"><img alt="Release" src="https://github.com/JfanLiu/dsh-orch-mode/actions/workflows/release.yml/badge.svg" /></a>
+    <a href="https://github.com/JfanLiu/dsh-orch-mode/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/JfanLiu/dsh-orch-mode?style=flat-square" /></a>
+    <a href="#安装"><img alt="DSH 0.3" src="https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.1-2563eb?style=flat-square" /></a>
+    <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-16a34a?style=flat-square" /></a>
+  </p>
+</div>
 
-1. **Planner / Executor split:** Strong model on orchestration and judgment, fast/cheap model on execution — saves tokens and keeps long-horizon tasks from drifting.
-2. **Freehand-style context management:** Inspired by Freehand — the orchestrator manages its own context, so long sessions never lose memory.
-3. **High prompt-cache hit rates (DSH + Freehand):** Stable prefixes reused across delegations and restarts — stop worrying about burning through your quota; **you genuinely won't run out**.
-4. **Brainstorm ideas, spin up executors, solve general tasks:** Talk naturally with the Planner, launch multiple persistent executors that run asynchronously and report back — built for general long-horizon work, not just coding.
-5. **Built for AutoResearch:** Tailored for multi-track experiments, iterative engineering, and long-running research workloads.
+---
 
-![Executors board — Cards View](docs/screenshots/orch-board-cards.png)
+## 简介
 
-## Highlights
+跑在 **DeepSeek Harness 0.3** 上的多执行者编排模式，**面向 AutoResearch 与长程复杂任务的利器**，同时附带官方 **Antigravity ACP** 适配器（`dsh-antigravity-acp`）。
 
-- **Up to 12 persistent parallel executors.** Works 1:1 out of the box, or spin up named teams in plain language. Each member keeps its own persistent native session, model, and reasoning effort, and can be renamed, retired, or restored anytime.
-- **Non-blocking dispatch & live steering.** Delegation returns immediately; finished executors wake an idle Planner via DSH's native inbox. Messaging a running Planner cuts into the next step and interrupts only optional waits — never killing in-flight workers.
-- **Direct chat & sibling switching.** Click any executor card to steer its independent session directly, and hop across all sibling executors from the header dropdown. Direct-chat notes stay private from Planner.
-- **Native DSH Web UI.** Cards/List board toggle with auto-wrapping colored tags, a collapsible diff timeline, 3-tab inline execution cards (**Deliverable / Steps / Dispatch**), and three isolated bottom menus (**Planner / Executors / Settings & Usage**).
-- **Small-window bootstrap & safe forking.** Verified working-set prefixes persist across resumes and bootstrap locally on small-window switches without blind whole-prefix summarization; Web forks inherit verified history checkpoints without copying live jobs.
-- **Multi-model mixing & official ACP.** Mix any native DSH APIs (switch live at step boundaries without losing history), and optionally install `dsh-antigravity-acp` for a unified Antigravity CLI route with grouped quota and reset countdowns.
+核心就 5 件事：
 
-## UI Walkthrough
+1. **编排与执行分离**：编排用强模型把控方向，执行用轻量/便宜模型干活——省 Token，而且长程任务不漂移。
+2. **Freehand 式上下文管理**：编排模型自行管理上下文，长会话不用担心丢失记忆。
+3. **DSH + Freehand 高效缓存命中**：跨委派/跨进程稳住请求前缀，再也不用担心 Token 用完了——**用不完，根本用不完**。
+4. **聊 idea、拉团队、异步解通用任务**：直接和编排者沟通想法，按需创建多个持久执行者并行干活、异步返回结果，面向各类通用长程任务。
+5. **AutoResearch 实战利器**：为多线科研实验、代码迭代与长周期复杂推进打磨。
 
-### Bottom 3-Menu Bar: Planner Model, Executors & Runtime Stats
+![执行者看板 · 卡片视图](docs/screenshots/orch-board-cards.png)
 
-Right above the composer bar sit the live **Antigravity ACP quota (`5h / 7d`)** and three focused popovers: **Planner Model**, **Executors Roster & Model Picker**, and **Runtime Stats** (per-role cumulative token curve, cache hit rates, and tool split).
+## 为什么选 dsh-orch-mode
 
-| Planner Model Picker | Executors Roster & Model Picker | Runtime Stats (Token & Cache Curve) |
-| :---: | :---: | :---: |
-| ![Planner model picker](docs/screenshots/orch-planner-menu.png) | ![Executors roster and model picker](docs/screenshots/orch-team-menu.png) | ![Runtime stats and per-role usage curve](docs/screenshots/orch-settings-menu.png) |
+| 维度 | 单模型硬扛 | 传统 1:1 阻塞编排 | `dsh-orch-mode` |
+| --- | --- | --- | --- |
+| **Token 成本** | 强模型包办所有读改写，贵且易撞额度 | 单执行者串行跑，频繁打碎缓存 | 实测长程 **44.8 亿 Token**：强模型编排仅占 **14%**（缓存命中 **97.7%**），8 名轻量执行者分担 **86%**（缓存命中 **95.8%**） |
+| **并行与协作** | 单线程 | 1 对 1 阻塞等待 | 最多 **12 名持久并行执行者**，非阻塞派发 + 原生收件箱自动唤醒 |
+| **中途介入** | 只能打断重来 | 锁死在审查循环里 | 运行中随时主会话**实时插话**，或直接点进**单个执行者私聊**并顶栏一键切人 |
+| **上下文与记忆** | 越长越容易漂移/压缩失真 | 外挂重型状态机与口令门控 | **Freehand 式自管理**，跨委派复用工作集前缀，大小窗口平滑自举 |
 
-### 3-Tab Inline Execution Cards
+## 组件入口
 
-Delegated work streams into compact cards inside the main chat, expanding into **Deliverable / Steps / Dispatch** tabs.
+本仓库包含两个独立安装包，按需安装即可：
 
-![Inline execution card and 3-menu bar](docs/screenshots/orch-inline-card.png)
+| 插件包 | 说明 | 是否必装 |
+| --- | --- | --- |
+| [`dsh-orch-mode`](packages/dsh-orch-mode) | 核心多执行者编排模式（看板、时间线、私聊、三菜单控制栏、Freehand 记忆管理） | **必装**（仅用 DSH 原生模型装这一个即可） |
+| [`dsh-antigravity-acp`](packages/dsh-antigravity-acp) | 官方 Antigravity CLI（`agy`）统一路由适配器，自带分组额度与倒计时面板 | **可选**（想在普通对话或 Orch 中用 Antigravity 模型再装） |
 
-### Direct Executor Chat & Sibling Switcher
+## 安装
 
-Jump straight into any member's native session and switch between sibling executors from the header without returning to the main thread.
+依赖 DeepSeek Harness **`>=0.3.0-rc.1 <0.4.0-0`**（已在 `0.3.0-rc.1`、Node `>=24.22.3` 验证），不要在 `0.2.x` 上强行绕过版本检查。
 
-![Direct executor chat with sibling switcher](docs/screenshots/orch-direct-switch.png)
+### 命令行一键安装（推荐）
 
-<details>
-<summary>More screenshots: Board List View & Timeline Tag Diffs</summary>
-
-<br>
-
-**Executors Board — List View**
-
-![Executors board — List View](docs/screenshots/orch-board-list.png)
-
-**Activity Timeline with Tag Diffs**
-
-![Activity timeline with tag diffs](docs/screenshots/orch-timeline-diff.png)
-
-</details>
-
-## Install
-
-Requires DeepSeek Harness **`>=0.3.0-rc.1 <0.4.0-0`** (tested on `0.3.0-rc.1`, Node `>=24.22.3`). Do not bypass compatibility checks on `0.2.x`.
-
-### One-line CLI Install (Recommended)
-
-Copy and run directly (use `--profile web` for Web, or `--profile desktop` for Desktop after fully quitting Desktop):
+直接复制运行即可（Web 端用 `--profile web`，桌面端用 `--profile desktop`，桌面端需先完全退出再执行）：
 
 ```bash
-# Install Orch mode (sufficient for all native DSH models)
+# 1. 安装 Orch 编排插件（仅用 DSH 原生模型装这一个即可）
 dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.4/dsh-orch-mode-0.2.4.tgz
 
-# Optional: Antigravity ACP adapter
+# 2. 可选：安装 Antigravity ACP 适配器
 dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.4/dsh-antigravity-acp-0.2.4.tgz
 ```
 
-Restart DSH after installing. To upgrade later, replace `v0.2.4` / `0.2.4` with the latest tag from [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) (if replacing an older version conflicts, run `dsh plugin --profile <web|desktop> remove dsh-orch-mode` first — sessions are preserved).
+安装完成后重启 DSH，在会话模式选择器中切到 **Orchestrator** 即可使用。升级新版时，将 URL 中的版本号替换为 [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) 最新版本重跑即可（如遇旧版冲突先 `dsh plugin --profile <web|desktop> remove dsh-orch-mode` 再 `add`，不删会话记录）。
 
-### Via DSH UI / Offline Archive
+### 通过 DSH 界面 / 离线包安装
 
-1. Download `acp-orch-<version>.zip` from [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) and unzip the outer `.zip` (**do not** unzip the inner `.tgz` files).
-2. In DSH, open **Plugins → Add Plugin** and install `dsh-orch-mode-<version>.tgz` (or paste the `.tgz` URL above); install `dsh-antigravity-acp-<version>.tgz` the same way if needed.
+1. 打开 DSH 的 **插件 → 添加插件**，直接粘贴上方 `.tgz` 链接安装；
+2. 或从 [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) 下载 `acp-orch-<版本号>.zip`，解压外层 ZIP（**不要**解压里面的 `.tgz`），填入 `.tgz` 的绝对路径安装。
 
-See [INSTALL.zh-CN.md](INSTALL.zh-CN.md) for detailed Chinese instructions and SHA-256 verification.
+更详细的步骤与 SHA-256 校验见 [INSTALL.zh-CN.md](INSTALL.zh-CN.md)。
 
-## Usage
+## 界面一览
 
-Select **Orchestrator** in the session mode selector. Standard DSH modes (`/plan`, `/goal`, `/compact`) work natively alongside it.
+### 底部三菜单：编排模型、执行者列表/模型与运行情况表
 
-- **Default 1:1:** Just describe your task — Planner coordinates and delegates automatically.
-- **Create a named team:**
-  > Create three executors: Architect, Developer, and QA. Use GPT-6.3 for Architect and keep the current executor model for the others.
-- **Track status with board tags:**
-  > Maintain tags on the board as work progresses: mark Architect with purple "Needs Decision" when blocked, Developer with the current module, and QA with orange "Pass 3/5".
-- **Manage members:**
-  > Rename executor Blue to Sky / Retire executor Sky / Restore executor Sky.
-- **Steer directly:** Open **Executors** (or click `私聊 ↗` on any card) to chat directly with a member, and use the header dropdown to switch between siblings.
+底部输入栏并排集成 **ACP 剩余额度（`5h / 7d`）** 与三个独立菜单——**编排模型选择**、**执行者列表与执行模型选择**、**运行情况表（分角色 Token 增长曲线、缓存命中率与工具统计）**。
 
-## Antigravity ACP (`dsh-antigravity-acp`)
+| 编排模型选择 | 执行者列表 & 执行模型选择 | 运行情况表（用量与缓存曲线） |
+| :---: | :---: | :---: |
+| ![编排模型选择](docs/screenshots/orch-planner-menu.png) | ![执行者列表与执行模型选择](docs/screenshots/orch-team-menu.png) | ![运行情况表与分角色用量曲线](docs/screenshots/orch-settings-menu.png) |
 
-Optional companion package that exposes the official Antigravity CLI (`agy`) as a single unified DSH route (`antigravity-acp`) shared by normal chat and Orch roles.
+### 三标签页内联执行卡
 
-![Antigravity ACP settings panel](docs/screenshots/acp-settings.png)
+委派任务在主对话中流式呈现为紧凑执行卡，展开可看 **交付结果 / 执行过程 / 派发指令**（失败时自动定位最后一个失败步骤）。
 
-1. Install the official `agy` CLI separately on the DSH host and sign in:
+![三标签页内联执行卡](docs/screenshots/orch-inline-card.png)
+
+### 执行者独立私聊与同级快速切换
+
+点进任意成员的原生持久会话单独微调，顶栏面包屑可在全部同级执行者之间一键切换，无需退回主会话；私聊笔记对主控不可见。
+
+![执行者独立私聊与同级成员快速切换](docs/screenshots/orch-direct-switch.png)
+
+<details>
+<summary>更多界面截图：看板列表视图 / 活动时间线与标签变更对比</summary>
+
+<br>
+
+**执行者看板 · 列表视图**
+
+![执行者看板列表视图](docs/screenshots/orch-board-list.png)
+
+**活动时间线与标签变更差异**
+
+![活动时间线与历史标签差异对比](docs/screenshots/orch-timeline-diff.png)
+
+</details>
+
+## 典型实战场景
+
+在会话底部模式选择器切到 **Orchestrator**（兼容 `/plan`、`/goal`、`/compact`），直接用自然语言指挥即可：
+
+### 1. AutoResearch 多方向并行实验
+> 创建三个执行者：`baseline`、`ablation`、`analysis`，都用便宜快模型。`baseline` 复现基线，`ablation` 跑消融实验，`analysis` 监控日志并整理对比表，各自用看板标签实时更新当前指标与状态，完成后汇总给我。
+
+### 2. 复杂工程拆分协作
+> 创建三个执行者：架构分析、开发实现、测试审查。架构分析用强推理模型，其余沿用当前执行模型；架构分析需要我拍板时标紫色「待拍板」，开发实现标当前模块，测试审查用橙色标明「回归 3/5」。
+
+### 3. 运行中随时插话 & 单点私聊接管
+- 主控推进中途直接发消息即可切入下一步纠偏，不会杀死正在干活的执行者；
+- 某个执行者卡住时，点看板或执行卡上的 `私聊 ↗` 进入它的独立会话直接指导（私聊不受委派步数限制），调完随时切回主会话；
+- 随时调整团队：`把执行者 Blue 改名为 Sky` / `回收执行者 Sky` / `恢复执行者 Sky`。
+
+## Antigravity ACP（`dsh-antigravity-acp`）
+
+可选配套插件，将官方 Antigravity CLI（`agy`）统一暴露为单个 DSH 路由（`antigravity-acp`），普通对话与 Orch 双角色共用。
+
+![Antigravity ACP 设置页](docs/screenshots/acp-settings.png)
+
+1. 在 DSH 宿主机单独安装官方 `agy` CLI 并登录：
 
 ```sh
 agy acp --login --app-data-dir agy-acp-probe --gemini-dir .gemini
 ```
 
-2. Open **Settings → Antigravity ACP** to verify the live version, inspect/override `agyPath`, copy the host login command, and view **Gemini** / **Claude & GPT** remaining quotas with local reset countdowns. The composer can display quota as percentages (default), bars, or hidden (5-minute on-demand cache, no background polling).
-3. Image attachments detect real file magic bytes (`WebP`, `PNG`, `JPEG`, `GIF`, `BMP`), including WebP screenshots labeled PNG.
+2. 打开 **设置 → Antigravity ACP** 可核对运行版本、自动识别/设置 `agyPath`、一键复制登录命令，并查看 **Gemini** 与 **Claude / GPT** 分组剩余额度及本地重置倒计时；输入栏支持百分比（默认）、进度条或关闭（5 分钟按需缓存，不后台轮询）。
+3. 图片附件按真实文件头魔数识别（支持 `WebP` / `PNG` / `JPEG` / `GIF` / `BMP`，兼容标为 PNG 的 WebP 截图）。
 
 <details>
-<summary>ACP configuration keys & YAML example</summary>
+<summary>ACP 配置项与 YAML 示例</summary>
 
-| Key | Meaning | Default |
-|---|---|---|
-| `agyPath` | Absolute path to `agy` (empty = auto-discover on `PATH` and standard install dirs) | `""` |
-| `appDataDir` | CLI `--app-data-dir` name | `"agy-acp-probe"` |
-| `geminiDir` | CLI `--gemini-dir` name | `".gemini"` |
-| `homeDir` | Override `HOME` only if CLI login used another directory | `""` |
-| `warmSessionMs` | Keep up to 4 released ACP bindings warm (`0–600000`; `0` disables) | `180000` |
-| `enableNormalMode` | Enable the shared `antigravity-acp` route | `true` |
-| `normalModeTools` | Allow DSH tool dispatch on ACP (keep `true` for Orch) | `true` |
-| `contextWindow` | Configurable DSH switching budget (not an official capacity claim) | `131072` |
+| 配置项 | 含义 | 默认值 |
+| --- | --- | --- |
+| `agyPath` | `agy` 可执行文件绝对路径（留空则自动探测 `PATH` 与常见目录） | `""` |
+| `appDataDir` | CLI 的 `--app-data-dir` 目录名 | `"agy-acp-probe"` |
+| `geminiDir` | CLI 的 `--gemini-dir` 目录名 | `".gemini"` |
+| `homeDir` | 仅当登录使用了不同 `HOME` 时填写绝对路径 | `""` |
+| `warmSessionMs` | 释放后热保活时长（毫秒，`0–600000`，最多 4 个；`0` 关闭） | `180000` |
+| `enableNormalMode` | 启用共享的 `antigravity-acp` 路由 | `true` |
+| `normalModeTools` | 允许 ACP 调用 DSH 工具（Orch 委派需保持开启） | `true` |
+| `contextWindow` | DSH 切模参考预算（不代表官方容量声明） | `131072` |
 
 ```yaml
 - id: dsh-antigravity-acp
   name: dsh-antigravity-acp
   config:
-    agyPath: /absolute/path/to/agy
+    agyPath: /你的实际路径/agy
     appDataDir: agy-acp-probe
     geminiDir: .gemini
     warmSessionMs: 180000
@@ -143,11 +175,11 @@ agy acp --login --app-data-dir agy-acp-probe --gemini-dir .gemini
 
 </details>
 
-## Configuration & Internals
+## 配置与底层机制
 
-Models, reasoning efforts, model pools, Planner permissions (**Read-Only** by default, optional **Full**), and team members are all edited directly in the Web UI.
+模型、推理强度、模型池、Planner 工具权限（默认**只读**，可选**自由模式**）与团队成员均在 Web 界面直接调整并实时生效。
 
-To change Orch's skill loading mode (`on-demand` | `native` | `off`, default `on-demand`) in `cordis.patch.yml`:
+如需在 `cordis.patch.yml` 中修改技能加载模式 `skillMode`（`on-demand` | `native` | `off`，默认 `on-demand`）：
 
 ```yaml
 - id: preset-orchestrator
@@ -159,40 +191,40 @@ To change Orch's skill loading mode (`on-demand` | `native` | `off`, default `on
 ```
 
 <details>
-<summary>Internal tools reference (for contributors & power users)</summary>
+<summary>内部工具速查（供贡献者与进阶用户参考）</summary>
 
-| Tool | Role | Purpose |
-|---|---|---|
-| `orch_work` | Planner | Non-blocking dispatch (`executor`, `instruction`, public `task`, optional silent `background`) |
-| `orch_wait` | Planner | Explicit wait / poll / cancel / drain unread results (`any`, `all`, `target`, `poll`, `cancel`, soft `timeout_ms` default `60000`) |
-| `orch_manage` | Planner | Roster management (`list`, `add`, `rename`, `remove`, `restore`), model/effort switch, and board `tag`/`task` updates |
-| `mem` | Both | Unified native memory (`save`/`load` 3,200-char note; `recent`/`search`/`read` own `p:N` events and read-only delegated `x:N` evidence) |
-| `acp_fork_history` | ACP | Read-only paged reader over inherited visible text after a DSH Web fork |
+| 工具 | 角色 | 作用 |
+| --- | --- | --- |
+| `orch_work` | Planner | 非阻塞派发邮箱任务（`executor`、`instruction`、公开标题 `task`、可选静默 `background`） |
+| `orch_wait` | Planner | 显式等待、轮询、取消或收取未读结果（`any` / `all` / `target` / `poll` / `cancel`，软超时 `timeout_ms` 默认 `60000`） |
+| `orch_manage` | Planner | 团队管理（`list` / `add` / `rename` / `remove` / `restore`）、切模型/推理等级、维护看板 `tag` / `task` |
+| `mem` | 双角色 | 统一原生记忆（`save`/`load` 至多 3200 字笔记；`recent`/`search`/`read` 查自身 `p:N` 与只读委派证据 `x:N`） |
+| `acp_fork_history` | ACP | DSH Web 分叉后只读分页回看继承的人机可见文本 |
 
 </details>
 
-## Notes
+## 说明
 
-- **Planner permissions:** Read-only by default; switching to **Full** stays within DSH's own sandbox and approval policy.
-- **Privacy isolation:** Delegated task notes are read-only visible to Planner; direct-chat notes remain private. Never put secrets in commands or notes.
-- **ACP login:** Never copy CLI auth directories between machines; sign in directly on each host.
-- **Context & compaction:** Ordinary APIs use local working sets and keep `/compact`; on ACP routes, the official CLI owns context and stock automatic compaction is guarded from firing against ACP.
+- **编排权限**：Planner 默认只读；切到「自由模式」后仍受 DSH 自身沙箱与审批策略约束。
+- **隐私边界**：委派任务笔记对 Planner 只读可见，直接私聊笔记保持私有。请勿在命令或笔记中写入密钥。
+- **ACP 登录态**：切勿跨机器复制认证目录，请在每台宿主机单独执行 CLI 登录。
+- **上下文与压缩**：普通 API 采用本地工作集并保留 `/compact`；ACP 路由由官方 CLI 自管上下文，插件会守卫宿主默认自动压缩避免误触发。
 
-## Repository & Development
+## 仓库与开发
 
-- [`packages/dsh-orch-mode`](packages/dsh-orch-mode) — Orchestrator plugin ([README](packages/dsh-orch-mode/README.md))
-- [`packages/dsh-antigravity-acp`](packages/dsh-antigravity-acp) — Antigravity ACP 0.3 adapter ([README](packages/dsh-antigravity-acp/README.md))
-- [`docs/releases`](docs/releases) — Per-version release notes
+- [`packages/dsh-orch-mode`](packages/dsh-orch-mode) — Orch 编排插件（[包说明](packages/dsh-orch-mode/README.md)）
+- [`packages/dsh-antigravity-acp`](packages/dsh-antigravity-acp) — Antigravity ACP 0.3 适配器（[包说明](packages/dsh-antigravity-acp/README.md)）
+- [`docs/releases`](docs/releases) — 各版本发布说明
 
 ```bash
-npm test                                               # full unit suite across both packages (256 tests)
-npm --prefix packages/dsh-orch-mode run build          # client syntax + DSH 0.3 host check
-npm --prefix packages/dsh-orch-mode run test:integration  # isolated offline DSH 0.3 integration test
-npm run pack:release                                   # build tarballs + SHA256SUMS.txt
+npm test                                               # 运行双包全量单元测试（258 项）
+npm --prefix packages/dsh-orch-mode run build          # 客户端语法与 DSH 0.3 宿主兼容检查
+npm --prefix packages/dsh-orch-mode run test:integration  # 隔离离线集成测试（无需 API Key）
+npm run pack:release                                   # 打包双包 tgz 与 SHA256SUMS.txt
 ```
 
-Pushing a `v*` tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml) to verify version parity, pack `acp-orch-<version>.zip`, and publish the GitHub Release.
+推送 `v*` 标签自动触发 [`.github/workflows/release.yml`](.github/workflows/release.yml) 校验版本一致性、打包 `acp-orch-<版本号>.zip` 并发布 GitHub Release。
 
-## License
+## 开源协议
 
 [MIT](LICENSE)
