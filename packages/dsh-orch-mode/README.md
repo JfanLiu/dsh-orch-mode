@@ -1,4 +1,15 @@
-# Orch mode for DeepSeek Harness
+# dsh-orch-mode
+
+**DeepSeek Harness 0.3 多执行者并行编排模式 × Freehand 上下文自管理**（[GitHub 主页与界面截图](https://github.com/JfanLiu/dsh-orch-mode) · [English README](https://github.com/JfanLiu/dsh-orch-mode/blob/main/README_EN.md)）
+
+- **编排与执行分离**：强模型负责编排与把关，最多 12 名持久轻量执行者并行干活，省 Token 且长程不漂移。
+- **Freehand 式上下文管理**：编排模型自行管理上下文，跨委派复用工作集前缀，实测缓存命中率可达 95%–98%。
+- **完整 Web 界面**：执行者看板（卡片/列表双视图）、彩色标签、时间线差异对比、三标签内联执行卡、独立私聊与同级切人。
+
+```bash
+# DeepSeek Harness >= 0.3.0-rc.1 < 0.4.0-0
+dsh plugin --profile web add dsh-orch-mode
+```
 
 ## 0.2.4 · DSH 0.3（修复多执行者用量曲线统计与私聊步数限制）
 

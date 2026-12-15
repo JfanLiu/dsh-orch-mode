@@ -115,3 +115,20 @@ jobs:
             "$DIR/SHA256SUMS.txt" \
             --clobber
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json tagName,isDraft,assets --jq '{tag: .tagName, isDraft: .isDraft, assets: [.assets[].name]}'
+
+      - name: Publish dsh-orch-mode to npm
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if [ -z "$NPM_TOKEN" ]; then
+            echo "NPM_TOKEN secret not configured; skipping npm publish"
+            exit 0
+          fi
+          V="${TAG#v}"
+          if npm view "dsh-orch-mode@${V}" version > /dev/null 2>&1; then
+            echo "dsh-orch-mode@${V} is already published on npm; skipping"
+            exit 0
+          fi
+          npm config set //registry.npmjs.org/:_authToken "${NPM_TOKEN}"
+          npm --prefix packages/dsh-orch-mode publish --access public

@@ -90,9 +90,25 @@
     "test:integration": "node tests/integration030/runner.mjs"
   },
   "packageManager": "pnpm@11.28.5",
+  "author": "JfanLiu",
+  "homepage": "https://github.com/JfanLiu/dsh-orch-mode#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JfanLiu/dsh-orch-mode.git",
+    "directory": "packages/dsh-orch-mode"
+  },
+  "bugs": {
+    "url": "https://github.com/JfanLiu/dsh-orch-mode/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
-    "orchestrator"
+    "orchestrator",
+    "multi-agent",
+    "freehand",
+    "autoresearch"
   ]
 }
