@@ -131,4 +131,4 @@ jobs:
             exit 0
           fi
           npm config set //registry.npmjs.org/:_authToken "${NPM_TOKEN}"
-          npm --prefix packages/dsh-orch-mode publish --access public
+          npm publish "release/acp-orch-${V}/dsh-orch-mode-${V}.tgz" --access public
