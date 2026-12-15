@@ -29,9 +29,17 @@ Five things it is built around:
 
 ## UI Walkthrough
 
-### Inline Execution Cards & 3-Menu Bar
+### Bottom 3-Menu Bar, Quick Team Roster & Live Cache Curve
 
-Delegated work streams into compact cards inside the main chat, expanding into **Deliverable / Steps / Dispatch** tabs. The bottom bar separates **Planner**, **Executors**, and **Settings & Usage** into three clean menus.
+Right above the composer bar: live **Antigravity ACP quota (`5h / 7d`)**, **Planner model**, **Quick Executors Roster** (switch models, jump to direct chat, or add members in one click), and **Session Settings & Live Per-Role Token / Cache Curve** (real long-horizon sessions routinely hold **98% cache hit rates**).
+
+| Quick Team Roster & Live ACP Quota | Session Settings & Per-Role Token / Cache Curve |
+| :---: | :---: |
+| ![Quick team roster menu](docs/screenshots/orch-team-menu.png) | ![Session settings and usage curve](docs/screenshots/orch-settings-menu.png) |
+
+### 3-Tab Inline Execution Cards
+
+Delegated work streams into compact cards inside the main chat, expanding into **Deliverable / Steps / Dispatch** tabs.
 
 ![Inline execution card and 3-menu bar](docs/screenshots/orch-inline-card.png)
 
@@ -42,7 +50,7 @@ Jump straight into any member's native session and switch between sibling execut
 ![Direct executor chat with sibling switcher](docs/screenshots/orch-direct-switch.png)
 
 <details>
-<summary>More screenshots: List View, Timeline Diffs, Team Menu & Usage Curve</summary>
+<summary>More screenshots: Board List View & Timeline Tag Diffs</summary>
 
 <br>
 
@@ -53,14 +61,6 @@ Jump straight into any member's native session and switch between sibling execut
 **Activity Timeline with Tag Diffs**
 
 ![Activity timeline with tag diffs](docs/screenshots/orch-timeline-diff.png)
-
-**Quick Team Roster Menu**
-
-![Quick team roster menu](docs/screenshots/orch-team-menu.png)
-
-**Session Settings & Per-Role Token / Cache Curve**
-
-![Session settings and usage curve](docs/screenshots/orch-settings-menu.png)
 
 </details>
 

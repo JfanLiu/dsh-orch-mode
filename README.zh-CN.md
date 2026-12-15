@@ -29,9 +29,17 @@
 
 ## 界面一览
 
-### 三标签页内联执行卡与底部三菜单栏
+### 底部三菜单、快捷团队列表与实时缓存曲线
 
-委派任务在主对话中流式呈现为紧凑执行卡，展开可看 **交付结果 / 执行过程 / 派发指令**；底部拆分为 **Planner / 执行者 / 设置与用量** 三个独立菜单。
+底部输入栏集成了 **ACP 剩余额度（`5h / 7d`）**、**主控模型**、**执行者快捷列表（一键切模型/进私聊/加人）**、**会话设置与实时分角色 Token / 缓存命中曲线**（实测长程会话缓存命中可达 **98%**）。
+
+| 执行者快捷菜单 & ACP 实时额度 | 会话设置与实时分角色 Token / 缓存曲线 |
+| :---: | :---: |
+| ![底部执行者快捷团队菜单](docs/screenshots/orch-team-menu.png) | ![会话设置面板与实时分角色 Token 和缓存用量曲线](docs/screenshots/orch-settings-menu.png) |
+
+### 三标签页内联执行卡
+
+委派任务在主对话中流式呈现为紧凑执行卡，展开可看 **交付结果 / 执行过程 / 派发指令**。
 
 ![三标签页内联执行卡与底部三菜单栏](docs/screenshots/orch-inline-card.png)
 
@@ -42,7 +50,7 @@
 ![执行者独立私聊与同级成员快速切换](docs/screenshots/orch-direct-switch.png)
 
 <details>
-<summary>更多界面截图：列表视图 / 时间线标签差异 / 团队快捷菜单 / 分角色用量曲线</summary>
+<summary>更多界面截图：看板列表视图 / 时间线标签差异</summary>
 
 <br>
 
@@ -53,14 +61,6 @@
 **活动时间线与标签变更差异**
 
 ![活动时间线与历史标签差异对比](docs/screenshots/orch-timeline-diff.png)
-
-**底部执行者快捷团队菜单**
-
-![底部执行者快捷团队菜单](docs/screenshots/orch-team-menu.png)
-
-**会话设置与分角色 Token / 缓存曲线**
-
-![会话设置面板与实时分角色 Token 和缓存用量曲线](docs/screenshots/orch-settings-menu.png)
 
 </details>
 
