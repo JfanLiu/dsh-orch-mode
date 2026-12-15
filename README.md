@@ -16,7 +16,8 @@
   <p><strong>简体中文</strong> | <a href="README_EN.md">English</a></p>
 
   <p>
-    <a href="https://github.com/JfanLiu/dsh-orch-mode/actions/workflows/release.yml"><img alt="Release" src="https://github.com/JfanLiu/dsh-orch-mode/actions/workflows/release.yml/badge.svg" /></a>
+    <a href="https://www.npmjs.com/package/dsh-orch-mode"><img alt="npm version" src="https://img.shields.io/npm/v/dsh-orch-mode?style=flat-square" /></a>
+    <a href="https://www.npmjs.com/package/dsh-orch-mode"><img alt="npm downloads" src="https://img.shields.io/npm/dm/dsh-orch-mode?style=flat-square" /></a>
     <a href="https://github.com/JfanLiu/dsh-orch-mode/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/JfanLiu/dsh-orch-mode?style=flat-square" /></a>
     <a href="#安装"><img alt="DSH 0.3" src="https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.1-2563eb?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-16a34a?style=flat-square" /></a>
@@ -66,19 +67,23 @@
 直接复制运行即可（Web 端用 `--profile web`，桌面端用 `--profile desktop`，桌面端需先完全退出再执行）：
 
 ```bash
-# 1. 安装 Orch 编排插件（仅用 DSH 原生模型装这一个即可）
-dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.4/dsh-orch-mode-0.2.4.tgz
+# 1. 从 npm 安装 Orch 编排插件（仅用 DSH 原生模型装这一个即可）
+dsh plugin --profile web add dsh-orch-mode
 
-# 2. 可选：安装 Antigravity ACP 适配器
+# 2. 可选：安装 Antigravity ACP 适配器（GitHub Release）
 dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.4/dsh-antigravity-acp-0.2.4.tgz
 ```
 
-安装完成后重启 DSH，在会话模式选择器中切到 **Orchestrator** 即可使用。升级新版时，将 URL 中的版本号替换为 [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) 最新版本重跑即可（如遇旧版冲突先 `dsh plugin --profile <web|desktop> remove dsh-orch-mode` 再 `add`，不删会话记录）。
+安装完成后重启 DSH，在会话模式选择器中切到 **Orchestrator** 即可使用。后续升级 `dsh-orch-mode` 直接运行：
+
+```bash
+dsh plugin --profile web add dsh-orch-mode@latest
+```
 
 ### 通过 DSH 界面 / 离线包安装
 
-1. 打开 DSH 的 **插件 → 添加插件**，直接粘贴上方 `.tgz` 链接安装；
-2. 或从 [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) 下载 `acp-orch-<版本号>.zip`，解压外层 ZIP（**不要**解压里面的 `.tgz`），填入 `.tgz` 的绝对路径安装。
+1. 打开 DSH 的 **插件 → 添加插件**，直接输入 `dsh-orch-mode`（或粘贴 [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) 的 `.tgz` 链接）即可安装；
+2. 离线环境可从 [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) 下载 `acp-orch-<版本号>.zip`，解压外层 ZIP（**不要**解压里面的 `.tgz`），填入 `.tgz` 的绝对路径安装。
 
 更详细的步骤与 SHA-256 校验见 [INSTALL.zh-CN.md](INSTALL.zh-CN.md)。
 

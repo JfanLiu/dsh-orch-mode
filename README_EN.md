@@ -16,7 +16,8 @@
   <p><a href="README.md">简体中文</a> | <strong>English</strong></p>
 
   <p>
-    <a href="https://github.com/JfanLiu/dsh-orch-mode/actions/workflows/release.yml"><img alt="Release" src="https://github.com/JfanLiu/dsh-orch-mode/actions/workflows/release.yml/badge.svg" /></a>
+    <a href="https://www.npmjs.com/package/dsh-orch-mode"><img alt="npm version" src="https://img.shields.io/npm/v/dsh-orch-mode?style=flat-square" /></a>
+    <a href="https://www.npmjs.com/package/dsh-orch-mode"><img alt="npm downloads" src="https://img.shields.io/npm/dm/dsh-orch-mode?style=flat-square" /></a>
     <a href="https://github.com/JfanLiu/dsh-orch-mode/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/JfanLiu/dsh-orch-mode?style=flat-square" /></a>
     <a href="#install"><img alt="DSH 0.3" src="https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.1-2563eb?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-16a34a?style=flat-square" /></a>
@@ -66,19 +67,23 @@ Requires DeepSeek Harness **`>=0.3.0-rc.1 <0.4.0-0`** (tested on `0.3.0-rc.1`, N
 Copy and run directly (use `--profile web` for Web, or `--profile desktop` for Desktop after fully quitting Desktop):
 
 ```bash
-# 1. Install Orch mode (sufficient for all native DSH models)
-dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.4/dsh-orch-mode-0.2.4.tgz
+# 1. Install Orch mode from npm (sufficient for all native DSH models)
+dsh plugin --profile web add dsh-orch-mode
 
-# 2. Optional: Antigravity ACP adapter
+# 2. Optional: Antigravity ACP adapter (GitHub Release)
 dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.4/dsh-antigravity-acp-0.2.4.tgz
 ```
 
-Restart DSH after installing and pick **Orchestrator** in the mode bar. To upgrade later, replace `v0.2.4` / `0.2.4` with the latest tag from [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases) (if replacing an older version conflicts, run `dsh plugin --profile <web|desktop> remove dsh-orch-mode` first — sessions are preserved).
+Restart DSH after installing and pick **Orchestrator** in the mode bar. To upgrade `dsh-orch-mode` later:
+
+```bash
+dsh plugin --profile web add dsh-orch-mode@latest
+```
 
 ### Via DSH UI / Offline Archive
 
-1. Open **Plugins → Add Plugin** in DSH and paste the `.tgz` URL above;
-2. Or download `acp-orch-<version>.zip` from [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases), extract the outer `.zip` (**do not** extract the inner `.tgz`), and install via its absolute path.
+1. Open **Plugins → Add Plugin** in DSH and enter `dsh-orch-mode` (or paste a `.tgz` URL from [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases));
+2. For offline installs, download `acp-orch-<version>.zip` from [GitHub Releases](https://github.com/JfanLiu/dsh-orch-mode/releases), extract the outer `.zip` (**do not** extract the inner `.tgz`), and install via its absolute path.
 
 See [INSTALL.zh-CN.md](INSTALL.zh-CN.md) for detailed Chinese instructions and SHA-256 verification.
 
