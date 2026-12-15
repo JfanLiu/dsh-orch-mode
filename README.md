@@ -29,13 +29,13 @@ Five things it is built around:
 
 ## UI Walkthrough
 
-### Bottom 3-Menu Bar, Quick Team Roster & Live Cache Curve
+### Bottom 3-Menu Bar: Planner Model, Executors & Runtime Stats
 
-Right above the composer bar: live **Antigravity ACP quota (`5h / 7d`)**, **Planner model**, **Quick Executors Roster** (switch models, jump to direct chat, or add members in one click), and **Session Settings & Live Per-Role Token / Cache Curve** (real long-horizon sessions routinely hold **98% cache hit rates**).
+Right above the composer bar sit the live **Antigravity ACP quota (`5h / 7d`)** and three focused popovers: **Planner Model**, **Executors Roster & Model Picker**, and **Runtime Stats** (per-role cumulative token curve, cache hit rates, and tool split).
 
-| Quick Team Roster & Live ACP Quota | Session Settings & Per-Role Token / Cache Curve |
-| :---: | :---: |
-| ![Quick team roster menu](docs/screenshots/orch-team-menu.png) | ![Session settings and usage curve](docs/screenshots/orch-settings-menu.png) |
+| Planner Model Picker | Executors Roster & Model Picker | Runtime Stats (Token & Cache Curve) |
+| :---: | :---: | :---: |
+| ![Planner model picker](docs/screenshots/orch-planner-menu.png) | ![Executors roster and model picker](docs/screenshots/orch-team-menu.png) | ![Runtime stats and per-role usage curve](docs/screenshots/orch-settings-menu.png) |
 
 ### 3-Tab Inline Execution Cards
 
