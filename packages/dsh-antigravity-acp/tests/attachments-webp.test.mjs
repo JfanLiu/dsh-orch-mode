@@ -76,3 +76,39 @@ test('turn runner passes corrected WebP to both initial and prepared ACP prompt,
     for (const blocks of seen) assert.deepEqual(blocks.filter(b => b.type==='image'), [expected])
   } finally { await runner.dispose() }
 })
+
+test('turn runner converts attachment-backed tool-result images into standard MCP base64 image blocks', async t => {
+  const { dir, block, attachments } = await fixture(t)
+  setDiagStateDir(dir)
+  let mcpToolResult = null
+  const bridge = { resetSession:async () => {}, async prompt(o) {
+    const server = o.mcpServers[0]
+    const req = fetch(server.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...Object.fromEntries(server.headers.map(h => [h.name, h.value])) },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read_image', arguments: { file_path: 'a.png' } } }),
+    }).then(r => r.json())
+    mcpToolResult = await req
+    o.onEvent({ sessionUpdate:'agent_message_chunk', content:{ type:'text', text:'seen' } })
+    return { stopReason:'end_turn', text:'seen', sessionId:'remote' }
+  } }
+  const runner = createTurnRunner({ bridge, attachments, normalModeTools:true, stateRoot:dir })
+  try {
+    const tools = [{ name: 'read_image', description: 'read image', parameters: { type: 'object', properties: { file_path: { type: 'string' } } } }]
+    const first = await Array.fromAsync(runner.stream({
+      sessionId: 'tool-img', model: 'test', tools,
+      messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'check image' }] }],
+    }))
+    const call = first.find(c => c.type === 'block-end' && c.block?.type === 'tool-call')?.block
+    assert.ok(call)
+    await Array.fromAsync(runner.stream({
+      sessionId: 'tool-img', model: 'test', tools,
+      messages: [
+        { id: 'u1', role: 'user', content: [{ type: 'text', text: 'check image' }] },
+        { id: 'a1', role: 'assistant', content: [call] },
+        { id: 't1', role: 'tool', toolCallId: call.callId ?? call.id, content: [{ type: 'text', text: 'Read image a.png' }, block] },
+      ],
+    }))
+    assert.deepEqual(mcpToolResult?.result?.content, [{ type: 'text', text: 'Read image a.png' }, expected])
+  } finally { await runner.dispose() }
+})

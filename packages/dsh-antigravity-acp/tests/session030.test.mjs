@@ -100,8 +100,37 @@ test('quota in chunks, cancelled and reasoning-only are not successful completio
     messages.push(msg(code,code))
     await assert.rejects(request(r,messages),{code})
   }
+  assert.equal(seen.length,5)
+  assert.equal(new Set(seen.slice(0,4).map(s=>s.id)).size,1)
+  assert.notEqual(seen[4].id,seen[3].id)
+})
+
+test('reasoning-only response recovers in a fresh session with original context and merged usage',async t=>{
+  const {bridge,start,seen}=fixture(t),r=start(),history=[msg('u','prior context')]
+  await request(r,history)
+  bridge.behavior=(o,id)=>{
+    if(seen.length<4)o.onEvent({sessionUpdate:'agent_thought_chunk',content:text('PRIVATE-THOUGHT')})
+    return {sessionId:id,stopReason:'end_turn',text:seen.length===4?'recovered':'',usage:{inputTokens:11,outputTokens:2}}
+  }
+  const chunks=await request(r,[...history,msg('a','confirmed','assistant'),msg('u2','latest marker')])
+  assert.equal(seen.length,4)
+  assert.equal(seen[1].id,seen[2].id);assert.notEqual(seen[2].id,seen[3].id)
+  assert.match(seen[3].input,/prior context/);assert.match(seen[3].input,/latest marker/)
+  assert.doesNotMatch(seen[3].input,/PRIVATE-THOUGHT/)
+  assert.deepEqual(chunks.filter(c=>c.type==='block-start').map(c=>c.index),[0,1,2])
+  assert.deepEqual(chunks.filter(c=>c.type==='text-delta').map(c=>c.text),['recovered'])
+  assert.deepEqual(chunks.find(c=>c.type==='usage').usage,{inputTokens:33,outputTokens:6})
+})
+
+test('persistent empty response reports the recovery attempts in Chinese',async t=>{
+  const {bridge,start,seen}=fixture(t,{getLocale:()=> 'zh-CN'})
+  bridge.behavior=(_,id)=>({sessionId:id,stopReason:'end_turn',text:''})
+  await assert.rejects(request(start(),[msg('u','请总结今天的工作内容')]),error=>{
+    assert.equal(error.code,'ACP_EMPTY_RESPONSE');assert.match(error.message,/续答并重建上下文/)
+    assert.deepEqual(error.failure,{code:error.code,message:error.message})
+    return true
+  })
   assert.equal(seen.length,3)
-  assert.equal(new Set(seen.map(s=>s.id)).size,1)
 })
 
 test('in-flight crash does not discard identity or resend the uncertain operation',async t=>{
@@ -151,13 +180,22 @@ test('editing an acknowledged answer forks on the next request, even across relo
   assert.match(seen[1].input,/edited answer/)
 })
 
-for(const scenario of ['quota','empty','disconnect']) test(`ordinary tool boundary: ${scenario}`,{timeout:5000},async t=>{
+for(const scenario of ['quota','empty','empty-again','disconnect']) test(`ordinary tool boundary: ${scenario}`,{timeout:5000},async t=>{
   const {start,bridge,seen}=fixture(t,{normalModeTools:true,batchWindowMs:0})
   const r=start(),m=[msg('u','run once')],opts={tools:[{name:'pwsh',description:'test',parameters:{type:'object',properties:{}}}]}
   const dropped=Promise.withResolvers()
   bridge.behavior=async(o,id)=>{
     const send=s=>o.onEvent({sessionUpdate:'agent_message_chunk',content:text(s)})
-    if(seen.length===2){send('saved');return {sessionId:id,text:'saved',stopReason:'end_turn'}}
+    if(seen.length===2){
+      if(scenario.startsWith('empty')){
+        assert.equal(o.summaryOnly,true)
+        const server=o.mcpServers[0]
+        const response=await fetch(server.url,{method:'POST',headers:{'Content-Type':'application/json',...Object.fromEntries(server.headers.map(h=>[h.name,h.value]))},body:JSON.stringify({jsonrpc:'2.0',method:'tools/call',id:2,params:{name:'pwsh',arguments:{}}})})
+        assert.match(await response.text(),/Summary only/)
+        if(scenario==='empty-again')return {sessionId:id,text:'',stopReason:'end_turn'}
+      }
+      send('saved');return {sessionId:id,text:'saved',stopReason:'end_turn'}
+    }
     send('checking...')
     const server=o.mcpServers[0]
     const req=fetch(server.url,{method:'POST',headers:{'Content-Type':'application/json',...Object.fromEntries(server.headers.map(h=>[h.name,h.value]))},body:JSON.stringify({jsonrpc:'2.0',method:'tools/call',id:1,params:{name:'pwsh',arguments:{}}})})
@@ -179,8 +217,13 @@ for(const scenario of ['quota','empty','disconnect']) test(`ordinary tool bounda
     assert.equal((await second).at(-1).reason.kind,'stop')
     assert.equal(seen.length,2);assert.equal(seen[1].id,seen[0].id)
     assert.match(seen[1].input,/REAL-RECEIPT/)
+  }else if(scenario.startsWith('empty')){
+    if(scenario==='empty-again')await assert.rejects(second,{code:'ACP_EMPTY_RESPONSE',message:/summary/i})
+    else assert.deepEqual((await second).filter(c=>c.type==='text-delta').map(c=>c.text),['saved'])
+    assert.equal(seen.length,2);assert.equal(seen[1].id,seen[0].id)
+    assert.match(seen[1].input,/summary/);assert.doesNotMatch(seen[1].input,/run once/)
   }else{
-    await assert.rejects(second,{code:scenario==='quota'?'ACP_QUOTA_EXHAUSTED':'ACP_EMPTY_RESPONSE'})
+    await assert.rejects(second,{code:'ACP_QUOTA_EXHAUSTED'})
     assert.equal(seen.length,1)
   }
 })
@@ -255,4 +298,32 @@ test('idle cap, timer expiry and immediate opt-out release exactly once',async t
     }
     assert.deepEqual(closed,['normal:idle0']);await r.dispose();assert.equal(closed.length,count)
   }
+})
+
+test('synthetic DSH time-context <system-reminder> injected mid-turn never interrupts active MCP tool call',async t=>{
+  const {start,bridge,seen}=fixture(t,{normalModeTools:true}),r=start()
+  let resets=0
+  bridge.resetSession=async()=>{resets+=1}
+  const opts={tools:[{name:'read_image',description:'img',parameters:{type:'object',properties:{}}}]}
+  bridge.behavior=async(o,id)=>{
+    const server=o.mcpServers[0]
+    const res=await fetch(server.url,{method:'POST',headers:{'Content-Type':'application/json',...Object.fromEntries(server.headers.map(h=>[h.name,h.value]))},body:JSON.stringify({jsonrpc:'2.0',method:'tools/call',id:1,params:{name:'read_image',arguments:{}}})})
+    const body=await res.text()
+    assert.match(body,/IMAGE-OK/)
+    o.onEvent({sessionUpdate:'agent_message_chunk',content:text('done-without-reset')})
+    return {sessionId:id,text:'done-without-reset',stopReason:'end_turn'}
+  }
+  const m=[msg('u','inspect image')]
+  const first=await request(r,m,opts)
+  const block=first.find(c=>c.block?.type==='tool-call').block
+  const timeReminder={
+    id:'tc-1',
+    role:'user',
+    source:{kind:'time-context',form:'snapshot',sections:[{name:'time-context',text:'Time sampled while preparing turn 1, step 2: 2026-12-17T16:17:19+08:00'}]},
+    content:[text('<system-reminder>\nTime sampled while preparing turn 1, step 2: 2026-12-17T16:17:19+08:00\n</system-reminder>')],
+  }
+  const second=await request(r,[...m,{id:'a1',role:'assistant',content:[block]},tool(block.id,'IMAGE-OK'),timeReminder],opts)
+  assert.equal(resets,0)
+  assert.equal(seen.length,1)
+  assert.deepEqual(second.filter(c=>c.type==='text-delta').map(c=>c.text),['done-without-reset'])
 })

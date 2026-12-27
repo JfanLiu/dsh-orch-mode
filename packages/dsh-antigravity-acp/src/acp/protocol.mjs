@@ -1,7 +1,16 @@
+import { extname, isAbsolute, relative, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
+import { fileURLToPath } from 'node:url'
 
 export const DEFAULT_ALLOWED_SERVERS = Object.freeze(['dsh_orch', 'dsh_exec', 'dsh_normal'])
 const MCP_TOOL_NAME_RE = /^[A-Za-z0-9_-]{1,128}$/
+const HOST_READ_MEDIA_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.ico', '.svg',
+  '.pdf', '.mp4', '.mov', '.webm', '.avi', '.mkv', '.mp3', '.wav', '.ogg', '.m4a', '.flac',
+])
+const HOST_WRITE_INPUT_KEYS = new Set([
+  'content', 'replacement', 'target', 'edits', 'commandline', 'command', 'overwrite', 'append', 'newstring', 'oldstring',
+])
 const CANCELLED_OUTCOME = Object.freeze({ outcome: { outcome: 'cancelled' } })
 
 export const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -178,15 +187,97 @@ function matchAdmittedMcpTool(toolCall, admitted) {
   return null
 }
 
+function parseToolInput(raw) {
+  let input = raw
+  if (typeof raw === 'string') {
+    try { input = JSON.parse(raw) } catch { return null }
+  }
+  return isPlainObject(input) ? input : null
+}
+
+function normalizeHostPath(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.includes('\0')) return null
+  let candidate = trimmed
+  if (/^file:\/\//i.test(candidate)) {
+    try { candidate = fileURLToPath(candidate) } catch { return null }
+  }
+  if (!isAbsolute(candidate)) return null
+  return resolve(candidate)
+}
+
+function isAllowedOffloadPath(resolvedPath, allowedOffloadRoots) {
+  if (!Array.isArray(allowedOffloadRoots) || !allowedOffloadRoots.length) return false
+  const win = process.platform === 'win32'
+  const target = win ? resolvedPath.toLowerCase() : resolvedPath
+  for (const root of allowedOffloadRoots) {
+    if (typeof root !== 'string' || !root.trim()) continue
+    const base = resolve(root)
+    const rel = relative(win ? base.toLowerCase() : base, target)
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) continue
+    const parts = rel.split(/[\\/]+/).filter(Boolean)
+    if (parts.length >= 5
+      && parts[0] !== '.' && parts[0] !== '..'
+      && parts[1] === '.system_generated'
+      && parts[2] === 'steps'
+      && /^\d+$/.test(parts[3])) {
+      return true
+    }
+  }
+  return false
+}
+
+function matchAdmittedHostReadFile(toolCall, allowedOffloadRoots) {
+  if (!isPlainObject(toolCall)) return null
+  const name = typeof toolCall.name === 'string' ? toolCall.name.trim() : ''
+  const title = typeof toolCall.title === 'string' ? toolCall.title.trim() : ''
+  const isReadFileTool = /^(?:default_api:)?read_file$/i.test(name)
+    || (!name && /^(?:Run\s+)?read_file\b/i.test(title))
+    || (!name && toolCall.kind === 'read' && /^Read\b/i.test(title))
+  if (!isReadFileTool) return null
+
+  const input = parseToolInput(toolCall.rawInput)
+  if (input) {
+    for (const key of Object.keys(input)) {
+      if (HOST_WRITE_INPUT_KEYS.has(key.replace(/[^a-z0-9]/gi, '').toLowerCase())) return null
+    }
+  }
+
+  let rawPath = null
+  if (input) {
+    for (const [key, value] of Object.entries(input)) {
+      if (typeof value !== 'string') continue
+      const norm = key.replace(/[^a-z0-9]/gi, '').toLowerCase()
+      if (norm === 'path' || norm === 'filepath' || norm === 'file' || norm === 'absolutepath' || norm === 'uri') {
+        rawPath = value
+        break
+      }
+    }
+  }
+  if (!rawPath && Array.isArray(toolCall.locations) && toolCall.locations.length === 1 && typeof toolCall.locations[0]?.path === 'string') {
+    rawPath = toolCall.locations[0].path
+  }
+  const resolvedPath = normalizeHostPath(rawPath)
+  if (!resolvedPath) return null
+
+  const ext = extname(resolvedPath).toLowerCase()
+  if (HOST_READ_MEDIA_EXTS.has(ext) || isAllowedOffloadPath(resolvedPath, allowedOffloadRoots)) {
+    return { server: 'host', tool: 'read_file', fullName: 'host:read_file', hostRead: true, path: resolvedPath }
+  }
+  return null
+}
+
 /**
  * Decide an ACP `session/request_permission` request.
  * Selects `allow_always` or `allow_once` for admitted MCP servers (`dsh_orch`, `dsh_exec`, `dsh_normal`)
- * while a turn is active, and denies all non-admitted / native host tools.
+ * while a turn is active, allows single-use (`allow_once`) host `read_file` strictly for media/image
+ * files or Antigravity `.system_generated/steps/*` offload files, and denies all other host tools.
  */
 export function decidePermission(
   request,
   allowedServers = DEFAULT_ALLOWED_SERVERS,
-  { turnActive = true, preferAlways = false, isToolAllowed } = {},
+  { turnActive = true, preferAlways = false, isToolAllowed, allowedOffloadRoots = [] } = {},
 ) {
   const options = Array.isArray(request?.options) ? request.options : []
   const reject = options.find(o => (o?.kind === 'reject_once' || o?.kind === 'reject_always') && isIdString(o.optionId))
@@ -195,12 +286,16 @@ export function decidePermission(
 
   const admitted = allowedServers instanceof Set ? allowedServers : new Set(allowedServers)
   const identity = matchAdmittedMcpTool(request?.toolCall, admitted)
+    ?? matchAdmittedHostReadFile(request?.toolCall, allowedOffloadRoots)
   if (!identity) return refusal
   if (typeof isToolAllowed === 'function' && !isToolAllowed({ ...identity, toolCall: request.toolCall, rawInput: request.toolCall?.rawInput })) {
     return refusal
   }
 
-  const order = preferAlways ? ['allow_always', 'allow_once'] : ['allow_once', 'allow_always']
+  // Never grant `allow_always` to native host `read_file`: every call must be path-checked.
+  const order = identity.hostRead
+    ? ['allow_once']
+    : preferAlways ? ['allow_always', 'allow_once'] : ['allow_once', 'allow_always']
   for (const kind of order) {
     const match = options.find(o => o?.kind === kind && isIdString(o.optionId))
     if (match) return { outcome: { outcome: 'selected', optionId: match.optionId } }
