@@ -1,15 +1,21 @@
 # dsh-orch-mode
 
-**DeepSeek Harness 0.3 多执行者并行编排模式 × Freehand 上下文自管理**（[GitHub 主页与界面截图](https://github.com/JfanLiu/dsh-orch-mode) · [English README](https://github.com/JfanLiu/dsh-orch-mode/blob/main/README_EN.md)）
+**DeepSeek Harness 0.3 / 0.4 多执行者并行编排模式 × Freehand 上下文自管理**（[GitHub 主页与界面截图](https://github.com/JfanLiu/dsh-orch-mode) · [English README](https://github.com/JfanLiu/dsh-orch-mode/blob/main/README_EN.md)）
 
 - **编排与执行分离**：强模型负责编排与把关，最多 12 名持久轻量执行者并行干活，省 Token 且长程不漂移。
 - **Freehand 式上下文管理**：编排模型自行管理上下文，跨委派复用工作集前缀，实测缓存命中率可达 95%–98%。
 - **完整 Web 界面**：执行者看板（卡片/列表双视图）、彩色标签、时间线差异对比、三标签内联执行卡、独立私聊与同级切人。
 
 ```bash
-# DeepSeek Harness >= 0.3.0-rc.1 < 0.4.0-0
+# DeepSeek Harness >= 0.3.0-rc.1 < 0.5.0-0（已实测 0.3.0-rc.1 – 0.4.0-rc.1）
 dsh plugin --profile web add dsh-orch-mode
 ```
+
+## 0.2.5 · DSH 0.3 / 0.4（适配 DSH 0.4.0-rc.1、派发同步看板与运行中控制）
+
+- **适配 DeepSeek Harness 0.4.0-rc.1**：放宽 `engines.dsh` 与 DSH `peerDependencies` 至 `>=0.3.0-rc.1 <0.5.0-0`（同时兼容 0.3.x 与 0.4.x）；按需技能查找（`orch-skills.js`）兼容 0.4 新增的 `execHostPolicy.canSwitchHosts` 与 `hostIsOnlyMachine` 接口，并在实机 `0.4.0-rc.1` Web 宿主中完成加载与会话实测验证。
+- **派发同步维护看板与 `orch_wait` 实时控制**：`orch_work` 支持随派发直接附带公开任务标题 `task`（兼容 `title`）和彩色标签 `tags`；`orch_wait` 新增 `mode:'steer'`（向运行中执行者队列追加纠偏指令，不打断在途工具）与 `mode:'cancel'`（按名称或派发 ID 停止任务，慢停返回 `stopping`）。
+- **增强原生执行者只读工具与 `mem` 笔记容量**：原生执行者支持并发安全的只读文件/搜索/读图代理；`mem({action:'save'})` 工作笔记上限提升至 8192 字符（压缩时自动预览首尾并提示新鲜度，`load` 读全文），`recent/search` 兼容 `before:0` 占位游标；同步包含 ACP 多阶段空回复自动恢复（`ACP_EMPTY_RESPONSE` 兜底）与 WebP 附件增强。
 
 ## 0.2.4 · DSH 0.3（修复多执行者用量曲线统计与私聊步数限制）
 

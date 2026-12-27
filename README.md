@@ -19,7 +19,7 @@
     <a href="https://www.npmjs.com/package/dsh-orch-mode"><img alt="npm version" src="https://img.shields.io/npm/v/dsh-orch-mode?style=flat-square" /></a>
     <a href="https://www.npmjs.com/package/dsh-orch-mode"><img alt="npm downloads" src="https://img.shields.io/npm/dm/dsh-orch-mode?style=flat-square" /></a>
     <a href="https://github.com/JfanLiu/dsh-orch-mode/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/JfanLiu/dsh-orch-mode?style=flat-square" /></a>
-    <a href="#安装"><img alt="DSH 0.3" src="https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.1-2563eb?style=flat-square" /></a>
+    <a href="#安装"><img alt="DSH 0.3 / 0.4" src="https://img.shields.io/badge/DeepSeek%20Harness-0.3%20%7C%200.4-2563eb?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-16a34a?style=flat-square" /></a>
   </p>
 </div>
@@ -60,7 +60,7 @@
 
 ## 安装
 
-依赖 DeepSeek Harness **`>=0.3.0-rc.1 <0.4.0-0`**（已在 `0.3.0-rc.1`、Node `>=24.22.3` 验证），不要在 `0.2.x` 上强行绕过版本检查。
+依赖 DeepSeek Harness **`>=0.3.0-rc.1 <0.5.0-0`**（已在 `0.3.0-rc.1` 与 `0.4.0-rc.1`、Node `>=24.22.3` 验证），不要在 `0.2.x` 上强行绕过版本检查。
 
 ### 命令行一键安装（推荐）
 
@@ -71,7 +71,7 @@
 dsh plugin --profile web add dsh-orch-mode
 
 # 2. 可选：安装 Antigravity ACP 适配器（GitHub Release）
-dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.4/dsh-antigravity-acp-0.2.4.tgz
+dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.5/dsh-antigravity-acp-0.2.5.tgz
 ```
 
 安装完成后重启 DSH，在会话模式选择器中切到 **Orchestrator** 即可使用。后续升级 `dsh-orch-mode` 直接运行：

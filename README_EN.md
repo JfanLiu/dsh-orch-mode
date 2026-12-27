@@ -19,7 +19,7 @@
     <a href="https://www.npmjs.com/package/dsh-orch-mode"><img alt="npm version" src="https://img.shields.io/npm/v/dsh-orch-mode?style=flat-square" /></a>
     <a href="https://www.npmjs.com/package/dsh-orch-mode"><img alt="npm downloads" src="https://img.shields.io/npm/dm/dsh-orch-mode?style=flat-square" /></a>
     <a href="https://github.com/JfanLiu/dsh-orch-mode/releases"><img alt="GitHub Release" src="https://img.shields.io/github/v/release/JfanLiu/dsh-orch-mode?style=flat-square" /></a>
-    <a href="#install"><img alt="DSH 0.3" src="https://img.shields.io/badge/DeepSeek%20Harness-0.3.0--rc.1-2563eb?style=flat-square" /></a>
+    <a href="#install"><img alt="DSH 0.3 / 0.4" src="https://img.shields.io/badge/DeepSeek%20Harness-0.3%20%7C%200.4-2563eb?style=flat-square" /></a>
     <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-16a34a?style=flat-square" /></a>
   </p>
 </div>
@@ -60,7 +60,7 @@ This repository ships two independent plugin packages — install only what you 
 
 ## Install
 
-Requires DeepSeek Harness **`>=0.3.0-rc.1 <0.4.0-0`** (tested on `0.3.0-rc.1`, Node `>=24.22.3`). Do not bypass compatibility checks on `0.2.x`.
+Requires DeepSeek Harness **`>=0.3.0-rc.1 <0.5.0-0`** (tested on `0.3.0-rc.1` and `0.4.0-rc.1`, Node `>=24.22.3`). Do not bypass compatibility checks on `0.2.x`.
 
 ### One-line CLI Install (Recommended)
 
@@ -71,7 +71,7 @@ Copy and run directly (use `--profile web` for Web, or `--profile desktop` for D
 dsh plugin --profile web add dsh-orch-mode
 
 # 2. Optional: Antigravity ACP adapter (GitHub Release)
-dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.4/dsh-antigravity-acp-0.2.4.tgz
+dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.5/dsh-antigravity-acp-0.2.5.tgz
 ```
 
 Restart DSH after installing and pick **Orchestrator** in the mode bar. To upgrade `dsh-orch-mode` later:
