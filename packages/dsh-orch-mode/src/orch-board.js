@@ -32,6 +32,29 @@ export function cleanTask(value) {
   if (typeof value!=='string' || [...value.trim()].length>48 || /[<>\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(value)) throw invalid('Use a plain, public task title of up to 48 characters.')
   return value.trim()
 }
+// Dispatch metadata is public; never derive it from private instructions.
+// Empty optional arrays are common schema placeholders, not a request to clear.
+export function dispatchBoard({task,title,tags}) {
+  const value=task==null || (typeof task==='string' && !task.trim()) ? title ?? '' : task
+  const chars=typeof value==='string' ? [...value.trim()] : []
+  const label=cleanTask(chars.length>48 ? chars.slice(0,47).join('')+'…' : value)
+  const labels=tags==null ? [] : cleanTags(tags)
+  return {task:label,...(labels.length && {tags:labels})}
+}
+
+// One hint per quiet stretch across the whole team, not one per worker.
+// No persistent counter, extra model turn, or changes to the cached prompt.
+const quiet=new WeakMap()
+export function boardHint(main,tags,previousStatus) {
+  if(tags?.length) {quiet.delete(main);return ''}
+  const count=quiet.get(main)??0
+  if(count>=3) return ''
+  const blocked=['error','limited','interrupted'].includes(previousStatus)
+  quiet.set(main,blocked ? 3 : count+1)
+  if(!blocked && count<2) return ''
+  return ' Board: if a milestone or blocker is verified, update public tags via orch_manage action=tag or include tags on the next orch_work. Skip unchanged status.'
+}
+
 const snapshot=m=>({task:m?.task??'',tags:m?.tags??[]})
 const eventFor=(m,kind,at)=>({id:m.id,name:m.name,kind,at,...snapshot(m)})
 
@@ -58,6 +81,7 @@ export function setTags(db, entries) {
   }
   const members=roster(db).map(m=>updates.has(m.id)?{...m,...updates.get(m.id)}:m)
   saveAnnotations(db,{...db.team(),members})
+  if([...updates.values()].some(update=>update.tags)) quiet.delete(db)
   return members.filter(m=>updates.has(m.id)).map(m=>({name:m.name,...snapshot(m)}))
 }
 
@@ -68,7 +92,7 @@ function recordRun(context,run) {
   const members=roster(main), current=members.find(m=>m.id===member.id)
   if (!current) return
   const start=run.status==='running', taskNo=(current.taskNo??0)+1
-  const next=start ? {...current,task:task || '#'+taskNo,taskNo} : current
+  const next=start ? {...current,task:task || '#'+taskNo,taskNo,...(context.tags?.length && {tags:context.tags})} : current
   const event=eventFor(next,start?'start':'finish',run.finishedAt??run.startedAt)
   main.saveTeam({...main.team(),members:members.map(m=>m.id===next.id?next:m)},[{...event,status:run.status,startedAt:run.startedAt}])
 }

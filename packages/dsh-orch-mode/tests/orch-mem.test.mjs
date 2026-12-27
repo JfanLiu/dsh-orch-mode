@@ -31,7 +31,27 @@ test('same persistent child has separate task and private notes and read permiss
   assert.deepEqual(direct({action:'read',range:'p:1..p:5'}).entries.map(e=>e.text),['private detail','private reply'])
   host.taskSessions.add(child.id)
   assert.equal(task({action:'load'}).note,'work')
-  assert.equal(task({action:'save',text:'x'.repeat(3201)}).ok,false)
+  const text='短句。'.repeat(2186)+'尾'
+  assert.match(task({action:'save',text}).preview,/mem load/)
+  assert.match(task({action:'save',text:'y'.repeat(8193)}).error,/8193.*1 over 8192/)
+  assert.equal(task({action:'load'}).note,text)
+  host.taskSessions.clear()
+  assert.equal(direct({action:'load'}).note,'private')
+})
+
+test('placeholder cursors start at newest; positive cursors still page and limits stay bounded',t=>{
+  const {task,host}=fixture(t)
+  const q={action:'search',query:'detail'}
+  assert.deepEqual(task({...q,before:0,limit:0}),task(q))
+  assert.equal(task({...q,before:4}).entries.length,0)
+  for(const args of [{limit:-1},{before:-1},{limit:1.2},{before:99}])assert.equal(task({...q,...args}).ok,false)
+  const parent={id:'parent',seq:22,eventAt:()=>({type:'user/message',data:{source:{kind:'user'},content:[{type:'text',text:'8223'}]}})}
+  const plan=args=>memoryCall(host,'planner',parent,args)
+  const page=plan({action:'recent',before:0,limit:20})
+  assert.equal(page.entries.length,12);assert.equal(page.before,10)
+  assert.equal(plan({action:'search',query:'8223',before:page.before,limit:20}).entries.length,10)
+  host.taskMemory=(_,args)=>args
+  assert.deepEqual(plan({action:'recent',executor:'Blue',limit:20,offset:5,before:0}),{action:'recent',executor:'Blue',limit:12,offset:5})
 })
 
 test('visible archive returns bounded exact unicode pages; recent omits raw outputs',t=>{

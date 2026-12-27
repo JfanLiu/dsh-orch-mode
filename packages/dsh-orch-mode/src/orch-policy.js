@@ -74,7 +74,7 @@ export function filterPlannerTools(tools = []) {
   return { tools: kept, removed }
 }
 
-export const POLICY_NOTICE = '[Orchestrator read-only constraint active] The planner in this session is under a read-only hard constraint: file-writing, command-execution and external MCP tools are hidden, and any direct call to them is rejected without running. Inspect freely (read/glob/grep and equivalents), plan, and answer the user directly; route every edit, write, command, external tool call, build or test through orch_work — the executor performs it there.'
+export const POLICY_NOTICE = '[Planner readonly mode] Direct write, command, and external MCP tool calls are disabled; delegate via orch_work.'
 
 const noticeText = message => typeof message?.content === 'string' ? message.content
   : Array.isArray(message?.content)
@@ -100,12 +100,12 @@ export function appendPolicyNotice(messages = [], notice = POLICY_NOTICE) {
  */
 export function createPolicyDefaults(root) {
   const file = join(root, 'policy.json')
-  const empty = () => ({ version: 1, plannerTools: 'readonly' })
+  const empty = () => ({ version: 1, plannerTools: 'full' })
   const read = () => {
     try {
       const raw = JSON.parse(readFileSync(file, 'utf8'))
       if (raw?.version !== 1) return empty()
-      return { version: 1, plannerTools: normalizePolicyMode(raw.plannerTools) === 'full' ? 'full' : 'readonly' }
+      return { version: 1, plannerTools: normalizePolicyMode(raw.plannerTools) === 'readonly' ? 'readonly' : 'full' }
     } catch { return empty() }
   }
   return {

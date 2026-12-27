@@ -138,9 +138,9 @@ function createScope(key, db, hints = {}) {
     db.prepare('INSERT OR REPLACE INTO working_sets(scope,plan,checksum) VALUES(?,?,?)').run(key,plan,digest(plan))
     durable=true
   }
-  function execute(args,session) {
+  function execute(args,session,modern=false) {
     if (args?.action==='history') return history(session,args)
-    if (args?.action==='memory') return book.access(args.summary,session)
+    if (args?.action==='memory') return book.access(args.summary,session,modern)
     const fail = error => ({ ok: false, error })
     if (!actions.includes(args?.action)) return fail('Expected inspect, read, drop, shorten, summary, restore, history or memory.')
     const { action } = args

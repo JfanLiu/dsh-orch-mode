@@ -1,6 +1,6 @@
 {
   "name": "dsh-orch-mode",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Pure two-model Orchestrator mode for DeepSeek Harness with standard DSH modes and external route support",
   "type": "module",
   "license": "MIT",
@@ -44,15 +44,15 @@
   },
   "engines": {
     "node": "^24.22.3 || >=26.13.1",
-    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+    "dsh": ">=0.3.0-rc.1 <0.5.0-0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-client-connection": ">=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-home-paths": ">=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-tool-skill": ">=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.4.0-0",
-    "@deepseek-ai/dsh-compaction-basic": ">=0.3.0-rc.1 <0.4.0-0"
+    "@deepseek-ai/dsh-client-connection": ">=0.3.0-rc.1 <0.5.0-0",
+    "@deepseek-ai/dsh-home-paths": ">=0.3.0-rc.1 <0.5.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.1 <0.5.0-0",
+    "@deepseek-ai/dsh-tool-skill": ">=0.3.0-rc.1 <0.5.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.1 <0.5.0-0",
+    "@deepseek-ai/dsh-compaction-basic": ">=0.3.0-rc.1 <0.5.0-0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-client-connection": {

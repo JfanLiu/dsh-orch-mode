@@ -15,7 +15,7 @@ export function backgroundAllowed(session) {
   return false
 }
 
-export function joinScope({mail,team,storeFor,busy,pending,live=()=>true,armed=()=>false}) {
+export function joinScope({mail,team,storeFor,busy,pending,steering=new WeakMap(),live=()=>true,armed=()=>false}) {
   const automatic=new WeakMap(), dirty=new WeakSet(), stopped=new WeakSet(), parked=new WeakMap()
   const scheduled=new WeakSet()
   function nudge(agent) { parked.get(agent)?.() }
@@ -89,22 +89,53 @@ export function joinScope({mail,team,storeFor,busy,pending,live=()=>true,armed=(
     const key=team.key(session,member)
     if (!pending.has(key)) return
     const receipt=team.dbFor(session,member).receipt()
-    if (receipt?.status==='running' && (!foregroundOnly || !receipt.background)) busy.get(key)?.abort(new Error('Delegation cancelled'))
+    const controller=busy.get(key)
+    if (controller && receipt?.status==='running' && (!foregroundOnly || !receipt.background)) {
+      controller.abort(new Error('Delegation cancelled'))
+      return true
+    }
   }
   function abort(session) {
     if (pending.size) for (const m of team.rows(session)) stop(session,m,true)
   }
-  function wait(session,mode='any',signal,callId,executor,timeoutMs,agent) {
+  function wait(session,mode='any',signal,callId,executor,timeoutMs,agent,{task,instruction}={}) {
     signal?.throwIfAborted()
-    if (!['any','all','target','poll','cancel'].includes(mode)) throw invalid('Unknown wait mode')
-    if (['target','cancel'].includes(mode) && !executor) throw invalid('Specify one executor by name')
-    if (executor && (mode==='all' || mode==='any')) throw invalid('Use target for one executor')
-    const timed=mode!=='poll' && mode!=='cancel'
+    if (!['any','all','target','poll','cancel','steer'].includes(mode)) throw invalid('Unknown wait mode')
+    if (['target','cancel','steer'].includes(mode) && !executor && !task) throw invalid('Specify one executor or its dispatch task ID')
+    if ((executor || task) && (mode==='all' || mode==='any')) throw invalid('Use target for one executor')
+    if (mode!=='steer' && instruction) throw invalid('Use mode steer for an instruction')
+    const timed=['any','all','target'].includes(mode)
     if (timeoutMs!==undefined && (!timed || !Number.isSafeInteger(timeoutMs) || timeoutMs<1 || timeoutMs>900000)) {
       throw invalid('timeout_ms is only for any/all/target; use an integer from 1 to 900000.')
     }
-    const target=executor ? memberOf(storeFor(session),executor) : undefined
-    if (mode==='cancel') stop(session,target,false)
+    let target=executor ? memberOf(storeFor(session),executor) : undefined
+    // Resolve against this parent's current receipts only. Never fall back from
+    // a stale ID to the slot's next job, even if the name still matches.
+    if(task) {
+      const matches=team.rows(session).filter(m=>team.dbFor(session,m).receipt()?.task===task)
+      if(matches.length!==1 || (target && matches[0].id!==target.id)) throw invalid('Unknown, stale or mismatched dispatch task ID. Check orch_wait poll.')
+      target=matches[0]
+    }
+    if(mode==='steer') {
+      if(typeof instruction!=='string' || !instruction.trim() || instruction.length>4000) throw invalid('Supply a steering instruction of 1–4000 characters.')
+      const key=team.key(session,target),controller=busy.get(key),receipt=team.dbFor(session,target).receipt()
+      const send=steering.get(controller)
+      if(!pending.has(key) || receipt?.status!=='running' || !controller || controller.signal.aborted || !send) {
+        throw invalid('Not queued: no steerable delegation is running. Check its handoff or status; private chat cannot be steered.')
+      }
+      const id=send(instruction.trim())
+      if(!id) throw invalid('Not queued: the executor is stopping or not ready. Check its handoff or status.')
+      return {executor:target.name,task:receipt.task,status:'queued',messageId:id,text:'Queued for the next step, not yet confirmed. Current tools are not interrupted.'}
+    }
+    if(mode==='cancel') {
+      const requested=!!stop(session,target,false)
+      // Do not hold the planner for a slow provider or pretend an outstanding
+      // operation has stopped. The mailbox stays owned until actual cleanup.
+      return mail.wait(session,mode,signal,callId,{target,timeoutMs:1500}).then(reply=>{
+        const status=reply.running.length ? 'stopping' : reply.results[0]?.status ?? 'idle'
+        return {...reply,executor:target.name,cancelRequested:requested,status}
+      })
+    }
     if(!timed) return mail.wait(session,mode,signal,callId,{target})
     // A user may have spoken during the model request that chose orch_wait.
     // Interrupt the barrier only, never the tool context or the executor.

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { shellFor, runNativeExecutor } from '../src/orch-native.js'
+import { shellFor, readToolsFor, runNativeExecutor } from '../src/orch-native.js'
 
 function fixture() {
   const control = new AbortController(), definition = { name: 'bash' }
@@ -86,4 +86,60 @@ test('cancellation stops the native child and releases the handle and role marke
   await assert.rejects(runNativeExecutor({...request, ctx:{dshOrchMode:host,agents},store:{getChild:()=>null,setChild:()=>{}},context:()=>({text:''})}), {name:'AbortError'})
   assert.deepEqual(states,['user','disposed'])
   assert.equal(host.executorSessions.size,0)
+})
+
+test('readToolsFor proxies parent read/glob/grep/read_image as concurrency-safe and preserves image blocks', async () => {
+  const control = new AbortController()
+  const defs = new Map([
+    ['read', { name: 'read', description: 'Read file', parameters: { type: 'object', properties: { file_path: { type: 'string' } }, required: ['file_path'] } }],
+    ['glob', { name: 'glob', description: 'Glob files', parameters: { type: 'object', properties: { pattern: { type: 'string' } }, required: ['pattern'] } }],
+    ['grep', { name: 'grep', description: 'Grep files', parameters: { type: 'object', properties: { pattern: { type: 'string' } }, required: ['pattern'] } }],
+    ['read_image', { name: 'read_image', description: 'Read image', parameters: { type: 'object', properties: { file_path: { type: 'string' } }, required: ['file_path'] } }],
+  ])
+  const calls = []
+  const registry = {
+    get: name => defs.get(name),
+    async execute(input) {
+      calls.push(input)
+      const call = input.calls[0]
+      if (call.name === 'read_image') {
+        return {
+          results: [{
+            callId: call.id,
+            result: {
+              content: [
+                { type: 'text', text: '<path>/tmp/chart.png</path>\n<type>image</type>\n<content>image/png</content>' },
+                { type: 'image', attachment: { attachmentId: 'att-1', mediaType: 'image/png' } },
+              ],
+            },
+          }],
+        }
+      }
+      return { results: [{ callId: call.id, result: { content: [{ type: 'text', text: `ok:${call.name}` }] } }] }
+    },
+  }
+  const agent = { id: 'P', session: { header: {} }, ctx: { tools: registry, get: () => null } }
+  const request = { agent, toolContext: { toolStep: { declares: d => defs.has(d?.name) } }, signal: control.signal, access: 'read-only' }
+
+  const tools = readToolsFor(request)
+  assert.deepEqual(tools.map(t => t.name), ['read', 'glob', 'grep', 'read_image'])
+  for (const t of tools) assert.equal(t.isConcurrencySafe(), true)
+
+  // Parallel batch execution + image block preservation
+  const imgTool = tools.find(t => t.name === 'read_image')
+  const readTool = tools.find(t => t.name === 'read')
+  const [imgVal, readVal] = await Promise.all([
+    imgTool.execute({ file_path: '/tmp/chart.png' }, { signal: control.signal }),
+    readTool.execute({ file_path: '/tmp/a.txt' }, { signal: control.signal }),
+  ])
+  const renderedImg = imgTool.output.render({ file_path: '/tmp/chart.png' }, imgVal)
+  assert.equal(renderedImg.length, 2)
+  assert.equal(renderedImg[1].type, 'image')
+  assert.equal(renderedImg[1].attachment.attachmentId, 'att-1')
+  assert.equal(readTool.output.render({}, readVal)[0].text, 'ok:read')
+  assert.equal(calls.every(c => c.maxParallelToolCalls === 8), true)
+
+  // Admission change revokes execution cleanly
+  defs.set('read_image', { name: 'read_image' })
+  await assert.rejects(imgTool.execute({ file_path: '/tmp/chart.png' }, { signal: control.signal }), /admission changed/)
 })

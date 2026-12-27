@@ -36,7 +36,42 @@ test('reject external, missing and ambiguous models before selecting any slot',(
   assert.equal(team.list(s,{}).length,4)
 })
 
-import {setTags,runState,cleanTags} from '../src/orch-board.js'
+import {setTags,runState,cleanTags,dispatchBoard,boardHint,trackRun} from '../src/orch-board.js'
+
+test('dispatch title aliases, bounded public labels and no instruction fallback',()=>{
+  assert.deepEqual(dispatchBoard({instruction:'private text',tags:[]}),{task:''})
+  assert.deepEqual(dispatchBoard({title:'研究',task:'  '}),{task:'研究'})
+  assert.equal(dispatchBoard({title:'old',task:'new'}).task,'new')
+  assert.equal(dispatchBoard({title:'🚀'.repeat(51)}).task,'🚀'.repeat(47)+'…')
+  assert.throws(()=>dispatchBoard({title:'bad\nlabel'}))
+  assert.throws(()=>dispatchBoard({task:'safe',tags:[{}]}))
+  assert.deepEqual(dispatchBoard({tags:[{text:' '}] }),{task:''})
+})
+
+test('one reminder per quiet team, reset by labels but not title edits, early on blocker',()=>{
+  const {db}=fixture(),other={}
+  assert.equal(boardHint(db),'');assert.equal(boardHint(db),'')
+  assert.match(boardHint(db),/orch_manage/)
+  setTags(db,[{name:'默认',task:'另一个任务'}])
+  for(let i=0;i<15;i++)assert.equal(boardHint(db,undefined,'limited'),'')
+  assert.match(boardHint(other,undefined,'error'),/blocker/)
+  setTags(db,[{name:'默认',tags:[{text:'verified'}]}])
+  assert.equal(boardHint(db),'');assert.match(boardHint(db,undefined,'limited'),/tags/)
+  assert.equal(boardHint(db,[{text:'next'}],'error'),'')
+  assert.equal(boardHint(db),'');assert.equal(boardHint(db),'');assert.match(boardHint(db),/tags/)
+})
+
+test('inline labels are atomic with start and never overwrite a later edit on finish',async()=>{
+  const {db}=fixture();db.timelineVersion=()=>1
+  const member={id:'main',name:'默认'}
+  await trackRun({},null,async()=>{
+    const active=db.team().members[0]
+    assert.equal(active.task,'验收');assert.deepEqual(active.tags,[{text:'已对拍',color:'green'}])
+    setTags(db,[{name:'默认',tags:[{text:'待决策'}]}]);return {status:'completed'}
+  },{main:db,member,...dispatchBoard({title:'验收',tags:[{text:'已对拍',color:'GREEN'}]})})
+  await trackRun({},null,async()=>({status:'completed'}),{main:db,member,...dispatchBoard({tags:[]})})
+  assert.equal(db.team().members[0].tags[0].text,'待决策')
+})
 
 test('public labels retain comparisons, normalize whitespace and deduplicate without rejecting other members',()=>{
   const {db,team}=fixture(),s=session(exact)

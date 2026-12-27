@@ -65,6 +65,10 @@ class Mock extends LlmAdapter {
         const one=JSON.parse(previous.content[0].text).executors[0]
         assert.ok(one.busy && one.progress.toolCalls===1 && one.progress.elapsed_ms>=0,last)
         assert.equal(one.progress.lastAction.phase,'succeeded');assert.ok(!last.includes(secret))
+        return call('steer-one','orch_wait',{mode:'steer',task:'work-0',instruction:'STEER_ONCE'})
+      }
+      if(prior==='steer-one') {
+        assert.equal(JSON.parse(previous.content[0].text).status,'queued',last)
         this.releaseOne.resolve()
         console.log('ORCH_ONE_SOFT_WAIT_OK')
         return call('rejoin-one','orch_wait',{mode:'any'})
@@ -106,8 +110,8 @@ class Mock extends LlmAdapter {
       if (n===21) {assert.ok(last.includes('running'),last);return say('Stopping early again')}
       if (n===16) return call('detached','orch_work',{executor:'Red',background:true,instruction:'BACKGROUND_CHECK'})
       if (n===17) {assert.ok(last.includes('running') && last.includes('background'),last);return say('Pending')}
-      if (n===18) return call('cancel-red','orch_wait',{mode:'cancel',executor:'Red'})
-      if (n===19) {assert.ok(last.includes('aborted'),last);return say('Cancelled')}
+      if (n===18) return call('cancel-red','orch_wait',{action:'cancel',task:'detached'})
+      if (n===19) {assert.ok(JSON.parse(previous.content[0].text).cancelRequested && last.includes('aborted'),last);console.log('ORCH_TASK_CANCEL_OK');return say('Cancelled')}
       if (n===12) return call('unjoined','orch_work',{executor:'Blue',instruction:'JOIN_CHECK'})
       if (n===13) return say('Premature response')
       if (n===14) {
@@ -117,7 +121,7 @@ class Mock extends LlmAdapter {
       }
       if (n===15) {assert.ok(last.includes('ready') && !last.includes('Blue'),last);this.acceptedBlue.resolve();return say('ACCEPTED')}
       if (n===6) return call('red-job','orch_work',{executor:'Red',instruction:'RED_CHECK'})
-      if (n===7) { assert.ok(last.includes('running'),last); return call('blue-job','orch_work',{executor:'Blue',task:'回归验收',instruction:'BLUE_CHECK'}) }
+      if (n===7) { assert.ok(last.includes('running'),last); return call('blue-job','orch_work',{executor:'Blue',title:'回归验收',tags:[{text:'待验收',color:'amber'}],instruction:'BLUE_CHECK'}) }
       if (n===8) { assert.ok(last.includes('running'),last); return call('wait-any','orch_wait',{mode:'any'}) }
       if (n===9) { assert.ok(last.includes('BLUE_DONE') && last.includes('Red'),last); return call('wait-all','orch_wait',{mode:'all'}) }
       if (n===10) { assert.ok(last.includes('aborted') && !last.includes('BLUE_DONE'),last); return call('tag-board','orch_manage',{action:'tag',executors:[{name:'Red',tags:[{text:'Review',color:'amber'}]},{name:'Blue',tags:[{text:'3/5'}]}]}) }
@@ -153,6 +157,8 @@ class Mock extends LlmAdapter {
     }
     if (n === 1) {
       assert.equal(JSON.parse(previous.content[0].text).scope,'task',last)
+      assert.equal(req.messages.filter(m=>m.source?.kind==='orch-planner' && JSON.stringify(m.content).includes('STEER_ONCE')).length,1)
+      console.log('ORCH_NATIVE_STEER_OK')
       return say('HANDOFF_1')
     }
     if (n === 2) {
@@ -430,6 +436,8 @@ async function run(ctx, adapter) {
   const timeline=await adapter.host.rpc('orch/board',{sessionId:parent,action:'timeline',executor:blue.id})
   assert.deepEqual(timeline.value.items.map(item=>item.kind),['change','finish','start'])
   assert.ok(timeline.value.items.every(item=>item.task==='回归验收'))
+  assert.deepEqual(timeline.value.items.at(-1).tags,[{text:'待验收',color:'amber'}])
+  console.log('ORCH_INLINE_BOARD_OK')
   assert.ok(!JSON.stringify(timeline).includes('BLUE_CHECK'))
   console.log('ORCH_TIMELINE_OK')
   console.log('ORCH_BOARD_OK')

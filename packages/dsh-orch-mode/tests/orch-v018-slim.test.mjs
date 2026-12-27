@@ -98,6 +98,7 @@ test('readonly llm/stream gate also hides external MCP tools from the planner re
   const host = createOrchHost({ ctx, root: dir })
   const poolMiddleware = createPlannerPool(ctx, host)
   try {
+    await host.rpc('orch/policy', { sessionId: session.id, mode: 'readonly', scope: 'session' })
     const request = frozenRequest(session.id, [
       { name: 'read' }, { name: 'write' }, { name: 'orch_work' },
       { name: 'mcp__feishu__bitable_ops' }, { name: 'mcp__feishu__doc_read' }, { name: 'mcp__feishu__calendar_ops' },
@@ -142,6 +143,7 @@ test('wrapPlannerToolExecution blocks planner-direct external MCP calls in reado
   }
   const unwrap = wrapPlannerToolExecution(registry, host)
   try {
+    await host.rpc('orch/policy', { sessionId: session.id, mode: 'readonly', scope: 'session' })
     const batch1 = await registry.execute({
       agent,
       calls: [

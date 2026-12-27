@@ -118,11 +118,11 @@ test('orch-policy classifies write/command tools including MCP prefixes and defa
   const dir = mkdtempSync(join(tmpdir(), 'orch-policy-'))
   try {
     const defaults = createPolicyDefaults(dir)
-    assert.equal(defaults.read().plannerTools, 'readonly')
-    defaults.save('full')
     assert.equal(defaults.read().plannerTools, 'full')
-    writeFileSync(defaults.file, '{corrupt json')
+    defaults.save('readonly')
     assert.equal(defaults.read().plannerTools, 'readonly')
+    writeFileSync(defaults.file, '{corrupt json')
+    assert.equal(defaults.read().plannerTools, 'full')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -137,7 +137,7 @@ test('orch/policy RPC and llm/stream gate filter tools on a frozen request by re
   try {
     const initial = await host.rpc('orch/state', { sessionId: session.id })
     assert.equal(initial.ok, true)
-    assert.equal(initial.value.plannerPolicy.mode, 'readonly')
+    assert.equal(initial.value.plannerPolicy.mode, 'full')
     assert.deepEqual(initial.value.toolStats, {
       plannerRead: 0,
       plannerWrite: 0,
@@ -145,6 +145,11 @@ test('orch/policy RPC and llm/stream gate filter tools on a frozen request by re
       delegations: 0,
       executorTools: 0,
     })
+
+    // Switch explicitly to readonly to verify gating behavior.
+    const toReadonly = await host.rpc('orch/policy', { sessionId: session.id, mode: 'readonly', scope: 'session' })
+    assert.equal(toReadonly.ok, true)
+    assert.equal(toReadonly.value.plannerPolicy.mode, 'readonly')
 
     // DSH freezes the loop-owned request; the gate must never write to it, so the
     // filtered request is re-dispatched through the same waterfall instead.
@@ -212,6 +217,7 @@ test('planner pool failover sees the gated tools and never mutates the frozen re
       : null,
   }
   try {
+    await host.rpc('orch/policy', { sessionId: session.id, mode: 'readonly', scope: 'session' })
     const request = frozenRequest(session.id, [{ name: 'read' }, { name: 'write' }, { name: 'pwsh' }])
     const chunks = await drain(createPlannerPool(ctx, poolHost)(request, () => 'unused'))
     assert.deepEqual(chunks.map(c => c.type), ['text-delta', 'finish'])
@@ -249,6 +255,7 @@ test('wrapPlannerToolExecution hard-blocks planner writes in readonly, counts di
   }
   const unwrap = wrapPlannerToolExecution(registry, host)
   try {
+    await host.rpc('orch/policy', { sessionId: session.id, mode: 'readonly', scope: 'session' })
     // Mixed batch under readonly: read runs, write is blocked, orch_memory runs without incrementing plannerRead.
     const batch1 = await registry.execute({
       agent,

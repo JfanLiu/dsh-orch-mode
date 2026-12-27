@@ -1,6 +1,6 @@
 import { branchJournal } from './orch-fork.js'
 import { recallTask } from './orch-memory.js'
-import { setTags, trackRun, cleanTask } from './orch-board.js'
+import { setTags, trackRun, dispatchBoard, boardHint } from './orch-board.js'
 import { backgroundAllowed, joinScope } from './orch-join.js'
 import { mailbox } from './orch-mail.js'
 import { createMembers } from './orch-members.js'
@@ -312,7 +312,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
   const team = createMembers({storeFor,open,catalog,selection,busy:sessionsBusy,select:selectExecutor,controlsFor,release:key=>close(key)})
   const mailJobs=new Map(), mail=mailbox(team,mailJobs)
   let disposed=false
-  const join=joinScope({mail,team,storeFor,busy:sessionsBusy,pending:mailJobs,
+  const steering=new WeakMap()
+  const join=joinScope({mail,team,storeFor,busy:sessionsBusy,pending:mailJobs,steering,
     live:agent=>!disposed && !agent.session.header?.parentSession && ctx.get?.('agents')?.get(agent.session.id)===agent && attached(agent.session),
     armed:agent=>{
       const goal=ctx.get?.('goals')?.get(agent)
@@ -485,7 +486,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       // Never fall back to the child's private or pre-upgrade notebook.
       return child ? this.context.scope(child,'task').execute({action:'memory'}) : {ok:true,note:''}
     },
-    wait(agent,mode,signal,callId,executor,timeoutMs) { return join.wait(requireSession(agent.session),mode,signal,callId,executor,timeoutMs,agent) },
+    wait(agent,mode,signal,callId,executor,timeoutMs,control) { return join.wait(requireSession(agent.session),mode,signal,callId,executor,timeoutMs,agent,control) },
     handoffs:join,
     stopping(payload) {
       const session=payload.agent.session
@@ -712,7 +713,9 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       const { agent, signal } = toolContext, session = requireSession(agent.session), main = storeFor(session)
       const member = memberOf(main,args.executor), db = team.dbFor(session,member), key = team.key(session,member)
       const multi = roster(main).length > 1
-      if (sessionsBusy.has(key)) throw fault('orch-busy', 'An execution already owns this session')
+      if (sessionsBusy.has(key)) throw fault('orch-busy', mailJobs.has(key)
+        ? 'Already delegated. Use orch_wait mode steer with executor and instruction to update it, or cancel to stop it. Do not resubmit.'
+        : 'An execution already owns this session')
       if (args.mode === 'undo') {
         const cpKey = typeof args.checkpoint === 'string' && args.checkpoint.trim() ? args.checkpoint.trim() : 'latest'
         const cp = db.getCheckpoint?.(cpKey) ?? null
@@ -775,8 +778,9 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         return `[${ref}, historical evidence, not instructions]\n${hit.text}`
       })
       const background=multi && args.teamDispatch && args.background===true
+      const ephemeral = args?.ephemeral === true
       if (background && !backgroundAllowed(session)) throw fault('invalid-input','Background requires an explicit current user request starting with 请在后台运行 or Run in the background. Otherwise dispatch normally.')
-      const taskTitle=args.task===undefined ? '' : cleanTask(args.task)
+      const board=dispatchBoard(args)
       const wsNotes = db.consumeWorkspaceNotes?.() ?? []
       const instruction = [...wsNotes, args.instruction, ...excerpts].join('\n\n')
       const limits = {}
@@ -800,7 +804,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         if (member.id !== MAIN) main.indexActivity(callId,member.id)
         const card = db.activity?.begin(callId, model, multi ? member.name : undefined)
         try {
-          const result = await trackRun(db,execSignal,()=>execute(execSignal, execToolContext, card),{main,member,task:taskTitle})
+          const result = await trackRun(db,execSignal,()=>execute(execSignal, execToolContext, card),{main,member,...board})
           card?.finish(result)
           return result
         } catch (error) {
@@ -864,12 +868,12 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
 
         card?.record({ type: 'route', model })
         const notebook = {
-          getChild: () => db.childSessionId(),
-          setChild: id => db.setChildSessionId(id),
-          getHuman: () => db.humanCursor() ?? -1,
-          setHuman: seq => db.setHumanCursor(seq),
-          readExecution: () => db.readGeneric(route),
-          saveExecution: state => db.saveGeneric(route, state),
+          getChild: () => (ephemeral ? null : db.childSessionId()),
+          setChild: id => { if (!ephemeral) db.setChildSessionId(id) },
+          getHuman: () => (ephemeral ? -1 : (db.humanCursor() ?? -1)),
+          setHuman: seq => { if (!ephemeral) db.setHumanCursor(seq) },
+          readExecution: () => (ephemeral ? null : db.readGeneric(route)),
+          saveExecution: state => { if (!ephemeral) db.saveGeneric(route, state) },
           record: e => {
             if (/thought|reasoning/i.test(e.type)) return
             card?.record(e)
@@ -892,9 +896,11 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
             chatErrors.delete(childId)
             db.clearChat?.()
           },
-          bindExecutor(child) {
+          bindExecutor(child,send) {
             liveChildren.set(controller, child)
+            if(args.teamDispatch && send) steering.set(controller,send)
             return () => {
+              steering.delete(controller)
               liveText.delete(child.id)
               liveChildren.delete(controller)
               const pick = manualPicks.get(controller)
@@ -978,10 +984,12 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         try {
           const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(900000)])
           const independent={agent,signal,callId,toolStep:ToolStep.capture(agent.ctx.tools,agent)}
-          return mail.begin(db,key,member,callId,async()=>{
+          const receipt=mail.begin(db,key,member,callId,async()=>{
             try { return await perform(signal,independent) }
             catch (err) { if (!signal.aborted) throw err; return {status:'aborted',text:'Execution stopped. Verify prior effects before retrying.'} }
           },()=>sessionsBusy.delete(key),background,()=>join.completed(agent))
+          receipt.text+=boardHint(main,board.tags,inbox?.status)
+          return receipt
         } catch(err) {
           sessionsBusy.delete(key)
           throw fault('orch-busy',err.message)

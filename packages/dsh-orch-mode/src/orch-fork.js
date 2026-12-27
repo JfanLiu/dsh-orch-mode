@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { mkdirSync } from 'node:fs'
 import { roster, slotKey, validateRoster } from './orch-team.js'
 import { cleanTags, cleanTask } from './orch-board.js'
+import { NOTE_MAX } from './orch-archive.js'
 
 // Older logs cannot authenticate private child bindings. Reconstruct only the
 // visible team and per-member labels from successful Orch management receipts.
@@ -50,7 +51,7 @@ function noteAt(events,role) {
       try {
         const a=JSON.parse(e.data.arguments)
         if(e.data.name==='context' && role!=='task' && a.action==='memory' && typeof a.summary==='string') calls.set(e.data.callId,{legacy:true})
-        if(e.data.name==='mem' && a.action==='save' && !a.executor && typeof a.text==='string' && a.text.length<=3200 &&
+        if(e.data.name==='mem' && a.action==='save' && !a.executor && typeof a.text==='string' && a.text.length<=NOTE_MAX &&
             (role==='planner' || kind===(role==='task'?'orch-planner':'user'))) calls.set(e.data.callId,{text:a.text})
       } catch {}
     }
@@ -69,7 +70,7 @@ function noteAt(events,role) {
 }
 function restoreNote(context,id,role,events) {
   const note=noteAt(events,role)
-  if(note) context.scope(id,role).execute({action:'memory',summary:note.summary},{seq:note.seq+1})
+  if(note) context.scope(id,role).execute({action:'memory',summary:note.summary},{seq:note.seq+1},true)
 }
 
 async function copyChild(ctx,parent,source,point,cut,context) {
