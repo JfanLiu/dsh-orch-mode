@@ -72,7 +72,7 @@ test('turnRunner silently retries once on empty end_turn completion and merges u
   }
 })
 
-test('turnRunner caps empty end_turn auto-retry at 1 attempt so persistent empty responses terminate cleanly', async () => {
+test('persistent empty end_turn stops after one continuation and one context rebuild', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'acp-empty-cap-'))
   setDiagStateDir(dir)
   try {
@@ -100,7 +100,7 @@ test('turnRunner caps empty end_turn auto-retry at 1 attempt so persistent empty
       tools: [{ name: 'orch_work', description: 'delegate', parameters: { type: 'object', properties: {} } }],
       messages: [{ id: 'u1', role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
     })), { code: 'ACP_EMPTY_RESPONSE' })
-    assert.equal(calls, 2, 'must attempt at most 1 retry (2 total calls)')
+    assert.equal(calls, 3, 'must stop after a total of three attempts')
     await runner.dispose()
   } finally {
     rmSync(dir, { recursive: true, force: true })

@@ -14,7 +14,7 @@ const MIME_BY_EXT = Object.freeze({
 })
 
 function inferMimeType(block, hostPath) {
-  const raw = block?.mimeType ?? block?.attachment?.mimeType ?? block?.mediaType
+  const raw = block?.mimeType ?? block?.attachment?.mimeType ?? block?.attachment?.mediaType ?? block?.mediaType
   if (typeof raw === 'string' && raw.startsWith('image/')) return raw.toLowerCase()
   const ext = extname(String(hostPath || block?.attachment?.name || '')).toLowerCase()
   return MIME_BY_EXT[ext] ?? 'image/png'

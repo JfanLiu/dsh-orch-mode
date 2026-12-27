@@ -24,7 +24,7 @@ A seeded DSH fork starts its own ACP conversation with bounded excerpts of early
 
 Local SQLite state under the DSH state directory contains session IDs, hashed scope and history boundaries, and a restricted model catalog snapshot. It does not store message bodies or MCP credentials. The CLI manages its own transcript. Without a state directory the adapter falls back to memory. Catalog discovery can create a temporary CLI session; the cross-mount cache lasts six hours. The default `contextWindow` of 131072 is a configurable DSH switching budget, not an official model capacity.
 
-Defaults: 300 seconds to first progress, 600 seconds idle. Usage heartbeats are not progress. Tool waits pause the model timer. An entirely empty completion before tools can trigger one continuation; no visible answer after that, the observed quota warning, and cancellation are not successful answers.
+Defaults: 300 seconds to first progress, 600 seconds idle. Usage heartbeats are not progress. Tool waits pause the model timer. Before tool dispatch, an empty or reasoning-only end_turn gets one continuation, then one new ACP session with rebuilt context. After DSH tool receipts, a missing answer gets one summary-only request with new MCP calls blocked, never an automatic rerun of the task. Quota warnings and cancellation bypass this recovery. Persistent empty replies fail with ACP_EMPTY_RESPONSE.
 
 ## Cache locality
 

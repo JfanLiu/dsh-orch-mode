@@ -351,7 +351,11 @@ export function createAcpBridge(options = {}) {
           if (!binding || binding.generation !== gen || !binding.turn || binding.turn.stopping) {
             return decidePermission(params, DEFAULT_ALLOWED_SERVERS, { turnActive: false })
           }
-          const decision = decidePermission(params, binding.allowedServers, { turnActive: true, preferAlways: true })
+          const decision = decidePermission(params, binding.allowedServers, {
+            turnActive: true,
+            preferAlways: true,
+            allowedOffloadRoots: [join(appDataRoot, 'brain')],
+          })
           const selected = decision?.outcome?.optionId
           const chosen = Array.isArray(params?.options) ? params.options.find(o => o?.optionId === selected) : null
           if (!chosen || (chosen.kind !== 'allow_always' && chosen.kind !== 'allow_once')) {
