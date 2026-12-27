@@ -74,6 +74,39 @@ test('idle does not wait for all; cancelling one does not touch the others',asyn
   assert.deepEqual([...f.pending.keys()],['C']);c.resolve({status:'completed'});await f.pending.get('C')
 })
 
+test('steer and cancel are scoped to one live dispatch; stale IDs never touch replacements or private chat',async()=>{
+  const steering=new WeakMap(), f=fixture({steering}),seen=[]
+  f.start(0);const b=f.start(1,true)
+  const send=(mode,executor,task,instruction)=>f.join.wait(f.session,mode,f.control.signal,'call',executor,undefined,f.agent,{task,instruction})
+  const ctrl=f.busy.get('A')
+  steering.set(ctrl,text=>{seen.push(text);return 'update-id'})
+  assert.throws(()=>send('cancel','A','B'),/mismatched/)
+  assert.throws(()=>send('cancel',undefined,'unknown'),/stale/)
+  assert.throws(()=>send('steer','A',undefined,'   '),/instruction/)
+  assert.throws(()=>send('steer','B',undefined,'wrong'),/Not queued/)
+  assert.equal(send('steer',undefined,'A','correct').status,'queued')
+  assert.deepEqual(seen,['correct']);assert.equal(ctrl.signal.aborted,false)
+  const cancelling=send('cancel',undefined,'A')
+  assert.throws(()=>send('steer','A',undefined,'late'),/Not queued/)
+  assert.equal((await cancelling).status,'aborted');f.ack()
+  const privateChat=new AbortController();f.busy.set('A',privateChat)
+  assert.equal((await send('cancel','A')).status,'idle');assert.equal(privateChat.signal.aborted,false)
+  assert.equal(f.busy.get('B').signal.aborted,false)
+  b.resolve({status:'completed'});await f.pending.get('B')
+  const done=await send('cancel','B');assert.equal(done.status,'completed');assert.equal(done.cancelRequested,false)
+})
+
+test('slow cancellation reports stopping without freeing the slot or swallowing the final receipt',async()=>{
+  const f=fixture(),job=f.start(0),slow=new AbortController()
+  f.busy.set('A',slow)
+  const reply=await f.wait('cancel','A')
+  assert.equal(slow.signal.aborted,true);assert.equal(reply.status,'stopping')
+  assert.equal(reply.cancelRequested,true);assert.deepEqual(reply.running,['A'])
+  assert.equal(f.pending.has('A'),true);assert.deepEqual(reply.results,[])
+  job.resolve({status:'aborted'});await f.pending.get('A')
+  assert.equal((await f.wait('target','A')).results[0].status,'aborted')
+})
+
 const userMessage=id=>({id,source:{kind:'user'},content:[{type:'text',text:id}]})
 
 test('ordinary human followups move once in order; notices, deleted input and detached agents do not move',async()=>{

@@ -4,6 +4,15 @@
 
 即使正在推进已有目标，Planner 也应先判断用户是在询问、讨论、纠偏还是授权执行。询问优先用已知信息回答，必要时做最少查证，不把质疑自动当作修复指令；要求先汇报再继续时先汇报。明确要求行动时可直接做，不强制每条消息都回复确认。这是 Planner 指引，不以关键词拦截工具。
 
+## 派发时维护看板
+
+`orch_work` 可随派发提供公开标题 `task`（兼容 `title`，超过 48 字符显示省略号）和 `tags:[{text:'待验收',color:'amber'}]`。非空标签列表替换原标签；不传或 `[]` 均保留，清空请用 `orch_manage` 的 `tag`。看板不会从任务指令推断标题或进度。团队连续三次派发未更新标签时，在派发回执中提醒一次；上次任务失败、受限或中断可提前提醒。再次维护标签前不重复提醒，不额外唤醒模型。
+
+## Planner 控制已派发的任务
+
+- `orch_wait({mode:'steer',executor:'Red',instruction:'只核查，不推送'})` 仅给运行中的派发追加指令，下一步接收，不打断在途模型和工具。`queued` 不代表已经执行；核对交付。未就绪、已结束或私聊时拒绝，不另起任务。
+- `orch_wait({mode:'cancel',task:'派发返回的 ID'})` 请求停止该任务，不撤销既有操作。等待约 1.5 秒仍未结束会返回 `stopping`，保留占用直到收到终态。已完成则返回实际结果，`idle` 表示没有待处理的派发。两种控制均可按名称或 ID，二者同时给出必须匹配；`action` 兼容 `mode`。
+
 ## 0.2.0-dev.26 · 主会话插话
 
 运行中的 Orch Planner 收到普通真人消息时，按 Web 原生插话方式移入下一推理步，不再排到整个轮次结束。`orch_wait` 的 any/all/target 遇到新消息提前返回 `interrupted:true`，同时返回已完成结果和仍在运行的成员。不会取消执行者、打断已发出的模型请求或强停其他工具；`poll` 与 `cancel` 语义不变。此行为不适用于执行者私聊、普通模式、Goal 或工具通知。
@@ -29,7 +38,7 @@
 
 ## 0.2.0-dev.21 · DSH 0.3
 
-- 原生 Planner 和 Executor 只使用 `mem`。`save` 用 `text` 替换至多 3200 字符的工作笔记；`load` 读取。日常不需要逐条清理。`recent` 返回索引，`search` 以 `query` 检索，`read` 使用 `ref` 或 `range` 读取，长文本用 `offset` 续读。自己的 `p:N` 指向可见会话事件。
+- 原生 Planner 和 Executor 只使用 `mem`。`save` 用 `text` 替换工作笔记，建议不超过 3200 字符；最长 8192 字符，长笔记压缩时仅预览首尾，`load` 读取全文。`recent/search` 的 `before:0` 从最新记录开始，单页最多 12 条。日常不需要逐条清理。`recent` 返回索引，`search` 以 `query` 检索，`read` 使用 `ref` 或 `range` 读取，长文本用 `offset` 续读。自己的 `p:N` 指向可见会话事件。
 - Planner 可用 `mem({action:'recent',executor:'Blue'})` 查看委派步骤，`mem({action:'read',executor:'Blue',ref:'x:42'})` 取证，`mem({action:'load',executor:'Blue'})` 只读任务笔记。不能跨成员修改，不能查询私聊笔记和隐藏推理。任务与私聊仍由同一个持久 Executor 处理；不要在任务笔记里写入私人内容。旧版无来源区分的子笔记不向 Planner 公开。
 - 普通 API 临近预算时才提示保存，压力重建采用本地工作集；ACP 不按本地估算卸载日常结果或注入清理提示。原始记录不重写。`orch_work` 只派发，`orch_wait` 等待并收取，`timeout_ms` 到期不取消任务。以下为旧版记录，旧工具名不再作为原生入口。
 

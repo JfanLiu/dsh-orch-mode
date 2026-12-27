@@ -412,10 +412,11 @@ test('v0.1.9 Windows adaptive POSIX bash rejects WSL System32 stub, switches Git
   })
   assert.equal(fullRes.isError, false)
   assert.equal(dispatched[0].name, 'pwsh')
-  assert.match(dispatched[0].args.command, /Git\\bin\\bash\.exe' '-lc'/)
+  assert.match(dispatched[0].args.command, /Git\\bin\\bash\.exe' '-l' \$__dsh_f/)
+  assert.match(dispatched[0].args.command, /FromBase64String\('ZWNobyBoaSB8IHNlZCBzL2hpL29rLw=='\)/)
   assert.match(dispatched[0].args.command, /MSYS_NO_PATHCONV = '1'/)
 
-  // Switch session policy live to workspace-write -> must automatically switch to BusyBox sh -c!
+  // Switch session policy live to workspace-write -> must automatically switch to BusyBox sh via base64 temp script!
   currentMode = 'workspace-write'
   const confinedRes = await box.execute({
     id: 'b2',
@@ -423,7 +424,8 @@ test('v0.1.9 Windows adaptive POSIX bash rejects WSL System32 stub, switches Git
     arguments: JSON.stringify({ description: 'Run confined POSIX pipeline', command: 'echo hi | sed s/hi/ok/' }),
   })
   assert.equal(confinedRes.isError, false)
-  assert.match(dispatched[1].args.command, /busybox\.exe' 'sh' '-c'/)
+  assert.match(dispatched[1].args.command, /busybox\.exe' 'sh' \$__dsh_f/)
+  assert.match(dispatched[1].args.command, /FromBase64String\('ZWNobyBoaSB8IHNlZCBzL2hpL29rLw=='\)/)
 
   // If a Windows machine only has Git Bash and NO BusyBox, workspace-write must NOT expose broken MSYS2 bash
   const gitOnlyBox = operatorBox({

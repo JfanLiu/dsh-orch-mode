@@ -40,6 +40,23 @@ test('working note survives reopening but never crosses role or session and may 
   assert.equal(save('').note,'')
 })
 
+test('new assignments supersede older notes; full text survives bounded replay and reload',t=>{
+  const root=mkdtempSync(join(tmpdir(),'orch-preview-'))
+  let ctx=createOrchContext({root});t.after(()=>{ctx.dispose();rmSync(root,{recursive:true,force:true})})
+  const brief=user('wave','use v0.2.5','orch-planner')
+  const opts={...options,tools:[{name:'mem'}],archiveSession:sessionOf([{type:'user/message',data:old},{type:'user/message',data:brief}])}
+  const summary='v0.2.3 '+ '🚀'.repeat(1400)+'MIDDLE'+'ok. '.repeat(850)+' do not push'
+  const task=()=>ctx.scope('child','task')
+  assert.ok(task().execute({action:'memory',summary},{seq:1},true).ok)
+  const view=()=>task().project([old,brief],opts)
+  const result=view(),guide=result.at(-1).content[0].text
+  assert.match(guide,/newer request p:1/);assert.match(guide,/v0\.2\.3/);assert.match(guide,/mem load/)
+  assert.match(guide,/do not push/);assert.doesNotMatch(guide,/MIDDLE/);assert.ok(guide.isWellFormed())
+  assert.equal(result.at(-1).content.at(-1).text,'use v0.2.5')
+  ctx.dispose();ctx=createOrchContext({root})
+  assert.deepEqual(view(),result);assert.equal(task().execute({action:'memory'}).note,summary)
+})
+
 test('32K executor keeps current instructions, atomic recent calls and page; returning to a large model recovers history',t=>{
   const mem=scope(t,'executor'),policy=user('cfg','current permission policy','agent-instructions')
   const call={role:'assistant',content:['a','b'].map(id=>({type:'tool-call',name:'context',id,arguments:'{}'}))}

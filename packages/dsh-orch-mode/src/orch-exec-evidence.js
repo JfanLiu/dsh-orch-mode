@@ -20,7 +20,7 @@ export function clipText(s, n, note = '') {
   const suffix = note ? `; ${note}` : ''
   const marker = `\n[truncated middle; original length ${s.length} characters${suffix}]\n`
   if (n <= marker.length + 16) return s.slice(0, safeHeadEnd(s, Math.max(0, n)))
-  const head = safeHeadEnd(s, Math.floor((n - marker.length) * 0.6))
+  const head = safeHeadEnd(s, Math.floor((n - marker.length) * 0.35))
   const rawTail = n - head - marker.length
   const tailStart = rawTail > 0 ? safeTailStart(s, s.length - rawTail) : s.length
   return s.slice(0, head) + marker + (tailStart < s.length ? s.slice(tailStart) : '')
@@ -41,11 +41,11 @@ export function formatOperatorResult(rawBody, ref, { cap = OPERATOR_RESULT_CAP, 
   const buildNote = offset => capped
     ? `archived at ${validRef} (capped at ${ARCHIVE_CAP} chars) — read middle via orch_memory({ pages: [{ ref: "${validRef}", offset: ${offset} }] })`
     : `full output archived at ${validRef} — read middle via orch_memory({ pages: [{ ref: "${validRef}", offset: ${offset} }] })`
-  let note = buildNote(hdr + Math.floor(cap * 0.58))
+  let note = buildNote(hdr + Math.floor(cap * 0.33))
   for (let pass = 0; pass < 2; pass++) {
     const markerLen = `\n[truncated middle; original length ${body.length} characters; ${note}]\n`.length
     if (cap <= markerLen + 16) break
-    const head = safeHeadEnd(body, Math.floor((cap - markerLen) * 0.6))
+    const head = safeHeadEnd(body, Math.floor((cap - markerLen) * 0.35))
     note = buildNote(hdr + head)
   }
   return clipText(body, cap, note)

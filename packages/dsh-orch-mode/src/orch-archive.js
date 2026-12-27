@@ -58,14 +58,25 @@ export function history(session,{seq,before,offset=0,chars=1024,query=''}) {
   return {ok:true,entries,...(cursor>0 && {before:cursor})}
 }
 
+// A long save can survive intact without enlarging the automatic replay.
+export const NOTE_PREVIEW=3200, NOTE_MAX=8192
+export function notePreview(note) {
+  if(note.length<=NOTE_PREVIEW) return note
+  const gap='\n[… incomplete checkpoint; mem load for full constraints and details …]\n'
+  const head=Math.floor((NOTE_PREVIEW-gap.length)/2)
+  return (note.slice(0,head)+gap+note.slice(-head)).toWellFormed()
+}
+
 export function notebook(db,key) {
   const read=db.prepare('SELECT note, through FROM notebooks WHERE scope=?')
   const put=db.prepare('INSERT OR REPLACE INTO notebooks(scope,note,through) VALUES(?,?,?)')
   return {
     get:()=>read.get(key),
-    access(summary,session) {
+    access(summary,session,modern=false) {
       if (summary!==undefined) {
-        if (typeof summary!=='string' || summary.length>3200) return fail('Use up to 3200 characters, or omit summary to read.')
+        const cap=modern ? NOTE_MAX : NOTE_PREVIEW
+        if(typeof summary!=='string') return fail('Provide a text note.')
+        if(summary.length>cap) return fail(`Not saved: ${summary.length} characters (${summary.length-cap} over ${cap}). Aim for ${NOTE_PREVIEW}. Previous note unchanged.`)
         put.run(key,scrub(summary.trim()),Math.max(0,(session?.seq??1)-1))
       }
       return {ok:true,...(read.get(key)??{note:''})}

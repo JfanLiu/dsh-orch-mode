@@ -179,10 +179,11 @@ export function buildWindowsPwshCommand({ command, shellBackend = null, runtime 
   }
   const prelude = preludeParts.length ? `${preludeParts.join('; ')}; ` : ''
   if (!shellBackend) return prelude ? `${prelude}${command}` : command
-  if (shellBackend.kind === 'git-bash') {
-    return `${prelude}$__dsh_s = ${psQuote(command)}; $env:MSYS_NO_PATHCONV = '1'; $env:MSYS2_ARG_CONV_EXCL = '*'; & ${psQuote(shellBackend.exe)} '-lc' $__dsh_s; exit $LASTEXITCODE`
-  }
-  return `${prelude}$__dsh_s = ${psQuote(command)}; & ${psQuote(shellBackend.exe)} 'sh' '-c' $__dsh_s; exit $LASTEXITCODE`
+  const encoded = Buffer.from(command, 'utf8').toString('base64')
+  const git = shellBackend.kind === 'git-bash'
+  const flags = git ? "'-l'" : "'sh'"
+  const env = git ? "$env:MSYS_NO_PATHCONV = '1'; $env:MSYS2_ARG_CONV_EXCL = '*'; " : ''
+  return `${prelude}$__dsh_f = Join-Path $env:TEMP ('dsh-sh-' + [guid]::NewGuid().ToString('N') + '.sh'); $__dsh_rc = 1; try { [IO.File]::WriteAllBytes($__dsh_f, [Convert]::FromBase64String('${encoded}')); ${env}& ${psQuote(shellBackend.exe)} ${flags} $__dsh_f; $__dsh_rc = $LASTEXITCODE } finally { Remove-Item -LiteralPath $__dsh_f -Force -ErrorAction SilentlyContinue }; exit $__dsh_rc`
 }
 
 function appendShellTimingFooter(content, value, isError, elapsedMs) {
@@ -215,7 +216,7 @@ export function operatorBox({
   const admitted = toolContext?.agent === agent ? toolContext.toolSet : undefined
   const requested = allowedTools == null ? null : new Set(allowedTools)
   const policy = () => sandbox?.resolve({ session: agent.session })
-  const allowBackground = mode === 'autonomous' && access === 'workspace'
+  const allowBackground = access === 'workspace'
   const allowMultiTurn = mode !== 'step'
   const blockedInternal = allowBackground ? INTERNAL_ALWAYS : INTERNAL_NO_BG
   const winRuntime = runtime !== undefined ? runtime : (process.platform === 'win32' ? getDefaultWindowsRuntime() : null)
@@ -246,6 +247,14 @@ export function operatorBox({
     return null
   }
 
+  const canRescueImage = () => typeof fs?.readBytes === 'function'
+    && typeof serviceOf(realm, 'attachments')?.saveImage === 'function'
+  const nativeImage = () => admitted && registry?.execute && registry.executable?.('read_image', agent, admitted)
+  const IMAGE_SCHEMA = {
+    name: 'read_image', description: 'Read an image in the active workspace.',
+    parameters: { type: 'object', properties: { file_path: { type: 'string' } }, required: ['file_path'] },
+  }
+
   function denial(name, standing = undefined, { ignoreRequested = false } = {}) {
     if (!ignoreRequested && requested !== null && !requested.has(name)) return 'not in the delegation tool list'
     if ((name === BATCH_NAME || name === FOLD_NAME) && !allowMultiTurn) return 'not available in single-step delegations'
@@ -254,6 +263,12 @@ export function operatorBox({
     if ((RESERVED.has(name) && name !== 'job_kill') || name.startsWith('agent_teams_')) return 'reserved for the planner'
     if (access !== 'workspace' && name !== REPORT_NAME && name !== BATCH_NAME && name !== FOLD_NAME && name !== 'orch_memory' && name !== 'read_dsh_session' && !READ.has(name) && !READ_ONLY.has(name)) {
       return 'not available in read-only delegations'
+    }
+    if (name === 'read_image' && (nativeImage() || canRescueImage())) {
+      if (!fs?.resolve || !fs.contains || !fs.processPath || !directory?.get) return 'workspace path checks are unavailable'
+      const p = standing ?? policy()
+      return p?.workspaceRoot && ['read-only', 'workspace-write', 'danger-full-access'].includes(p.mode)
+        ? undefined : 'no resolved DSH workspace policy'
     }
     if (!admitted || !registry?.schemas || !registry.execute) return 'no active DSH tool admission'
     if (name === REPORT_NAME || name === BATCH_NAME || name === FOLD_NAME) return
@@ -372,7 +387,7 @@ export function operatorBox({
   }
 
   function schemas() {
-    if (!admitted || !registry?.schemas || !registry.execute) return []
+    if (!admitted || !registry?.schemas || !registry.execute) return !denial('read_image') ? [IMAGE_SCHEMA] : []
     const mcpCat = externalMcpCatalog()
     const useMcpGateway = mcpCat.count > 0 && !denial(MCP_GATEWAY_NAME)
     const native = registry.schemas(agent, admitted)
@@ -399,6 +414,7 @@ export function operatorBox({
       ...(canFold() ? [FOLD] : []),
       ...(canWinBash() ? [buildWinBashSchema()] : []),
       ...(useMcpGateway ? [buildMcpGatewaySchema(mcpCat)] : []),
+      ...(!denial('read_image') && !native.some(s => s.name === 'read_image') ? [IMAGE_SCHEMA] : []),
       ...native,
     ]
   }
@@ -410,7 +426,7 @@ export function operatorBox({
   }
 
   async function tryRescueReadImageForVisionExecutor(resolvedTarget, displayPath) {
-    if (executorSupportsImages !== true || !resolvedTarget || typeof fs?.readBytes !== 'function') return null
+    if (!resolvedTarget || typeof fs?.readBytes !== 'function') return null
     const attachments = serviceOf(realm, 'attachments')
     if (!attachments || typeof attachments.saveImage !== 'function') return null
     try {
@@ -453,7 +469,7 @@ export function operatorBox({
       signal,
       toolSet: admitted,
       calls: [{ id: callId, name: fullName, arguments: JSON.stringify(mcpArgs) }],
-      maxParallelToolCalls: 1,
+      maxParallelToolCalls: 8,
     })
     const answer = batch.results?.[0]
     if (batch.results?.length !== 1 || answer?.callId !== callId || !Array.isArray(answer.result?.content)) {
@@ -567,6 +583,12 @@ export function operatorBox({
       }
     }
 
+    if (name === 'read_image' && !nativeImage()) {
+      throwIfAborted(signal)
+      return await tryRescueReadImageForVisionExecutor(resolvedReadTarget, args.file_path)
+        ?? recoverableFailure('Unable to read image.')
+    }
+
     let dispatchName = name
     let dispatchArgs = args
     if (syntheticShellBackend) {
@@ -595,7 +617,7 @@ export function operatorBox({
       signal,
       toolSet: admitted,
       calls: [{ ...call, name: dispatchName, arguments: JSON.stringify(dispatchArgs) }],
-      maxParallelToolCalls: 1,
+      maxParallelToolCalls: 8,
     })
     const elapsedMs = Date.now() - tStart
     const answer = batch.results?.[0]
@@ -606,7 +628,7 @@ export function operatorBox({
 
     // If the planner model is text-only (e.g. DeepSeek) while the executor model supports vision,
     // native read_image rejects based on the planner's route; rescue directly via attachments store.
-    if (name === 'read_image' && result.isError && executorSupportsImages === true) {
+    if (name === 'read_image' && result.isError) {
       const errText = visibleContentText(result.content)
       if (result.error?.code === 'IMAGE_UNSUPPORTED_MODEL' || /does not declare image input/i.test(errText)) {
         const rescued = await tryRescueReadImageForVisionExecutor(resolvedReadTarget, args.file_path)

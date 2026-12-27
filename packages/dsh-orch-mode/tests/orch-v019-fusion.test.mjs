@@ -572,8 +572,8 @@ test('v0.1.9 Bitter-Lesson dual-tier prompts, 2x long-context cliff [meter], and
   }
   const frontierWords = executorSystemMessage('openai-codex', 'gpt-5.4').content[0].text.split(/\s+/).length
   const standardWords = executorSystemMessage('deepseek', 'deepseek-flash').content[0].text.split(/\s+/).length
-  assert.ok(frontierWords < 190, `frontier prompt should stay concise (~150 words), got ${frontierWords}`)
-  assert.ok(standardWords > frontierWords + 60, 'standard prompt retains fuller step-by-step guardrails')
+  assert.ok(frontierWords < 120, `frontier prompt should stay concise, got ${frontierWords}`)
+  assert.ok(standardWords < 190, `standard prompt should stay concise, got ${standardWords}`)
 
   // 2. Enhanced [meter] with window %, cache %, and 272k / 200k 2x pricing cliff alerts
   assert.equal(longContextCliffForModel('openai-codex', 'gpt-5.4', 400_000), 272_000)

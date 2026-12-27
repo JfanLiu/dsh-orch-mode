@@ -71,6 +71,15 @@ test('remote target without host switching excludes local paths from both search
   assert.deepEqual((await tool.execute({ name: 'remote' }, exec)).resourceBase, { kind: 'directory', path: '/remote' })
 })
 
+test('DSH 0.4 execHostPolicy.canSwitchHosts pins remote host lookup and passes hostIsOnlyMachine', async () => {
+  const f = fixture({}, { id: 'server', cwd: '/srv' })
+  f.ctx.get = key => key === 'execHostPolicy' ? { canSwitchHosts: () => false } : undefined
+  const { matches } = await f.tool.execute({ query: 'paper' }, f.exec)
+  assert.deepEqual(matches.map(m => m.name), ['remote'])
+  assert.equal(f.calls[0][1].hostIsOnlyMachine, true)
+  assert.equal(f.calls[0][1].switchable, false)
+})
+
 test('native keeps the SDK catalog and exact-name schema, off masks inherited skills and disables gestures', async () => {
   const f = fixture({ skillMode: 'native' })
   const result = await f.preStep('hello')

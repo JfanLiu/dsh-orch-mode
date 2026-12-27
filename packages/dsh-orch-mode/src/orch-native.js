@@ -10,7 +10,55 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { runWithSpeedMode } from './orch-speed.js'
 
 const text = message => (message?.content ?? []).filter(x => x.type === 'text').map(x => x.text).join('\n')
-const rolePrompt = `You are the persistent executor. Planner messages are prefixed Planner:. When a user directly messages you, converse normally, respect their latest instructions and keep that conversation private unless asked to share it. Use the shell to investigate, implement and verify within the brief and permissions. Work normally without routine memory maintenance. Use mem only to recall missing information or save a short checkpoint when prompted. Delegated task notes are visible to the planner; never copy private chat into them. Return a concise result, evidence and any question that needs a decision. No transcript dumps. A reply yields to the planner; their next message resumes this session.`
+const NATIVE_READ_TOOLS = Object.freeze(['read', 'glob', 'grep', 'read_image'])
+const rolePrompt = `You are the persistent executor. Planner messages are prefixed Planner:. When a user directly messages you, converse normally, respect their latest instructions and keep that conversation private unless asked to share it. Use read/glob/grep/read_image (parallel-safe for read-only inspection) and shell to investigate, implement and verify within the brief and permissions. Work normally without routine memory maintenance. Use mem only to recall missing information or save a short checkpoint when prompted. Delegated task notes are visible to the planner; never copy private chat into them. Return a concise result, evidence and any question that needs a decision. No transcript dumps. A reply yields to the planner; their next message resumes this session.`
+
+// Proxy parent-admitted read-only workspace tools (`read`, `glob`, `grep`, `read_image`)
+// with `isConcurrencySafe: () => true` so native executors can run parallel read batches
+// and receive multimodal image blocks directly while preserving parent admission & sandbox checks.
+export function readToolsFor(request) {
+  const { agent, toolContext, signal } = request
+  const registry = agent?.ctx?.tools, step = toolContext?.toolStep
+  if (!registry || !step) return []
+  const tools = []
+  for (const name of NATIVE_READ_TOOLS) {
+    const entry = registry.get?.(name, agent)
+    if (!entry || !step.declares?.(entry)) continue
+    tools.push({
+      name,
+      description: entry.description || `Run read-only ${name} in the shared workspace.`,
+      parameters: entry.parameters ?? { type: 'object', properties: {} },
+      timeoutMs: entry.timeoutMs ?? 120_000,
+      isConcurrencySafe: () => true,
+      ...(entry.host !== undefined ? { host: entry.host } : {}),
+      ...(entry.presentCall ? { presentCall: entry.presentCall } : {}),
+      ...(entry.presentResult ? { presentResult: entry.presentResult } : {}),
+      async execute(args, exec) {
+        const bound = AbortSignal.any([signal, exec.signal])
+        bound.throwIfAborted()
+        const live = registry.get?.(name, agent)
+        if (!live || live !== entry || !step.declares?.(live)) throw new Error(`${name} admission changed. Return to planner.`)
+        const id = randomUUID()
+        const batch = await registry.execute({
+          agent, toolStep: step, signal: bound, maxParallelToolCalls: 8,
+          calls: [{ type: 'tool-call', id, name, arguments: JSON.stringify(args ?? {}) }],
+        })
+        bound.throwIfAborted()
+        const item = batch.results?.[0]
+        if (item?.callId !== id || batch.results.length !== 1) throw new Error(`Unconfirmed ${name} result. Inspect before retrying.`)
+        const content = Array.isArray(item.result?.content) ? item.result.content : []
+        const body = text(item.result)
+        if (item.result?.isError || batch.concluded) throw new Error(body || `${name} failed or was refused by DSH`)
+        return { content: content.length ? content : [{ type: 'text', text: body }] }
+      },
+      output: {
+        schema: { type: 'object', additionalProperties: true },
+        render: (_, value) => Array.isArray(value?.content) ? value.content : [{ type: 'text', text: String(value ?? '') }],
+      },
+    })
+  }
+  return tools
+}
 
 // Delegate through the parent's *actual admitted step*, never spawn a local process.
 // Keep DSH permissions, approval, execution target and working directory authoritative.
@@ -60,7 +108,8 @@ export async function runNativeExecutor(request) {
   const agents = ctx.get?.('agents') ?? ctx.agents
   const prior = store.getChild(), id = prior || randomUUID()
   const selection = {provider, model, ...(reasoningEffort ? {reasoningEffort} : {})}
-  const refs = [], pending = new Map()
+  const refs = [], pending = new Map(), updates = new Set()
+  let received=0
   let handle, unbind, iterations = 0, toolCalls = 0, answer = '', reason, limited = false
   const stop = () => handle?.agent.cancel({kind:'user'})
   const setup = async (scope, child) => {
@@ -68,16 +117,20 @@ export async function runNativeExecutor(request) {
     scope.tools.restrict({allow:[]})
     const shell = shellFor(request)
     if (shell) scope.tools.register(shell)
+    const readTools = readToolsFor(request)
+    for (const tool of readTools) scope.tools.register(tool)
     registerMemTool(scope,host,'executor',{direct:!!request.direct})
     const skill = registerExecutorSkill(scope, request)
+    const delegatedNames = new Set([shell?.name, skill?.name, ...readTools.map(t => t.name)].filter(Boolean))
     scope.systemPrompt.section({ name:'orch-executor', order:640, text:rolePrompt, interpolate:false })
     scope.tools.guard(exec => {
       if (exec.agent !== child) return
-      if (signal.aborted || limited || ![shell?.name, 'mem', skill?.name].includes(exec.name)) return 'Outside this executor session.'
+      if (signal.aborted || limited || (!delegatedNames.has(exec.name) && exec.name !== 'mem')) return 'Outside this executor session.'
     })
     scope.on('session/event', (session, event) => {
       if (session.id !== id) return
       const d = event.data
+      if (event.type === 'user/message' && updates.delete(d.id)) received++
       if (event.type === 'request/header') request.onExecutorHeader?.(d.header?.config)
       if (event.type === 'assistant/message') {
         iterations++
@@ -91,10 +144,12 @@ export async function runNativeExecutor(request) {
       } else if (event.type === 'tool/call') {
         // Only admitted delegation tools enter the activity/evidence channel.
         // Count mem calls toward limits but never parse their arguments or results.
-        if (!request.direct && d.name && (d.name === shell?.name || d.name === skill?.name)) {
+        if (!request.direct && d.name && delegatedNames.has(d.name)) {
           let args
           try { args = JSON.parse(d.arguments) } catch { args = {} }
-          const action = {type:'action',callId:d.callId,tool:d.name,label:scrub(String(args?.description || args?.command || d.name)).slice(0,150),input:scrub(String(args?.command || d.arguments))}
+          const labelRaw = args?.description || args?.file_path || args?.pattern || args?.path || args?.command || d.name
+          const inputRaw = args?.command || args?.file_path || args?.pattern || args?.path || d.arguments
+          const action = {type:'action',callId:d.callId,tool:d.name,label:scrub(String(labelRaw)).slice(0,150),input:scrub(String(inputRaw))}
           const startRef = store.record({type:'task-start',tool:d.name})
           pending.set(d.callId,{action,startRef})
           store.record({...action,phase:'started'})
@@ -133,7 +188,15 @@ export async function runNativeExecutor(request) {
     signal.throwIfAborted()
     const child = handle.agent
     child.model.select(selection)
-    unbind = request.bindExecutor?.(child)
+    // steer() wakes idle agents. Never let a late correction start another
+    // turn or escape this delegation into a subsequent private conversation.
+    unbind = request.bindExecutor?.(child, request.direct ? undefined : instruction=>{
+      if(signal.aborted || limited || reason || child.status!=='running' || typeof child.steer!=='function') return
+      const update=createUserMessage({source:{kind:'orch-planner'},content:[{type:'text',text:`Planner: update to the current assignment, not a new task. Apply before continuing; do not repeat completed work.\n${instruction}`}]})
+      updates.add(update.id)
+      try { child.steer(update) } catch { updates.delete(update.id); return }
+      return update.id
+    })
     const delta = request.direct ? {} : request.context(store.getHuman?.() ?? -1)
     const message = [request.member && `Your assigned executor: ${request.member.name}. Duty: ${request.member.duty || 'follow the brief'}. Work only on your assignment.`, delta.text && `New user wording:\n${delta.text}`, `Planner:\n${request.instruction}`].filter(Boolean).join('\n\n')
     await runWithSpeedMode(selection, request.speedMode, async () => {
@@ -148,11 +211,15 @@ export async function runNativeExecutor(request) {
       ...(limited ? {limitReason:toolCalls > (limits.maxToolCalls ?? 80) ? 'max_tool_calls' : 'max_iterations'} : {}),
       text:limited ? 'Executor budget reached.' : completed ? scrub(answer) : `Executor stopped: ${reason?.error?.message || reason?.kind || 'missing handoff'}`,
       ...(!completed && !limited ? {failureKind:toolCalls ? 'operator_uncertain' : 'unavailable',failureCode:reason?.error?.code || 'EXECUTOR_STOPPED'} : {})}
+    if(received || updates.size) result.text=`[Planner updates: ${received} received by session, ${updates.size} unconfirmed. Verify compliance.]\n${result.text}`
     if (!request.direct) store.record({type:'finish',...result})
     return result
   } finally {
     signal.removeEventListener('abort',stop)
-    try { unbind?.() } finally {
+    try {
+      unbind?.()
+      for(const id of updates) handle?.agent.inbox?.remove(id)
+    } finally {
       try { await handle?.dispose() } finally {
         host.executorSessions.delete(id)
         host.taskSessions?.delete(id)

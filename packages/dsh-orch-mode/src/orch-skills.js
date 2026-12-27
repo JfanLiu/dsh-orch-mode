@@ -15,11 +15,13 @@ async function search(ctx, excluded, query, { agent, signal }) {
   if (!agent || !query.trim() || query.length > 160) throw new Error('Supply a non-empty query of at most 160 characters.')
   signal.throwIfAborted()
   const host = ctx.workingDirectory.host(agent.session)
+  const execHostPolicy = ctx.get('execHostPolicy')
+  const canSwitch = typeof execHostPolicy?.canSwitchHosts === 'function' ? execHostPolicy.canSwitchHosts(agent.session) : undefined
   const lookup = host === undefined
-    ? { cwd: await ctx.workingDirectory.ensure(agent, signal), scope: agent, signal }
-    : { cwd: host.cwd, host: host.id, scope: agent, signal }
+    ? { cwd: await ctx.workingDirectory.ensure(agent, signal), ...(canSwitch !== undefined && { switchable: canSwitch === true }), scope: agent, signal }
+    : { cwd: host.cwd, host: host.id, ...(canSwitch !== undefined && { hostIsOnlyMachine: canSwitch === false, switchable: canSwitch === true }), scope: agent, signal }
   const terms = query.trim().toLowerCase().split(/\s+/)
-  const pinned = host !== undefined && ctx.get('toolExecHosts')?.allowHostSwitch === false
+  const pinned = host !== undefined && (canSwitch !== undefined ? canSwitch === false : ctx.get('toolExecHosts')?.allowHostSwitch === false)
   const matches = []
   for (const skill of await ctx.skills.list(lookup)) {
     const { name, description, resourceBase: base } = skill

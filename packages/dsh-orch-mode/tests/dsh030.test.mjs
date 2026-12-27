@@ -18,7 +18,10 @@ test('ACP pressure, model switch, overflow and manual compact never start a back
 
 test('actual host accepts manifest, entry points load, distribution files exist', async () => {
   assert.equal(evaluatePluginCompatibility(manifest), undefined)
+  assert.equal(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.5'), undefined)
+  assert.equal(evaluatePluginCompatibility(manifest, {}, '0.4.0-rc.1'), undefined)
   assert.ok(evaluatePluginCompatibility(manifest, {}, '0.2.2-rc.5'))
+  assert.ok(evaluatePluginCompatibility(manifest, {}, '0.5.0-rc.1'))
   for (const [key, path] of Object.entries(manifest.exports)) {
     if (path.includes('*')) continue
     assert.ok(existsSync(new URL('../' + path, import.meta.url)), path)
