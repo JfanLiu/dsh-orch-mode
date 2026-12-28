@@ -273,3 +273,25 @@ test('v018 planner exhaustion emits one structured failure and never emits rejec
     assert.equal(f.db.failover('planner').attempts.length, 2)
   } finally { f.close() }
 })
+
+test('v018 planner candidates without an explicit reasoningEffort do not inherit the selected request effort', async () => {
+  const f = fixture()
+  try {
+    const seen = []
+    f.setNative(async function* (request) { seen.push(request); yield text('ok'); yield stop })
+
+    f.db.setPool('planner', [entry(A)])
+    const chunks = await collect(f.route({ ...f.request(), reasoningEffort: 'high' }, () => []))
+    assert.deepEqual(chunks, [text('ok'), stop])
+    assert.equal(seen.length, 1)
+    assert.equal(Object.hasOwn(seen[0], 'reasoningEffort'), false)
+
+    f.db.setPool('planner', [{ id: A, reasoningEffort: null }])
+    await collect(f.route({ ...f.request(), reasoningEffort: 'high' }, () => []))
+    assert.equal(Object.hasOwn(seen[1], 'reasoningEffort'), false)
+
+    f.db.setPool('planner', [{ id: A, reasoningEffort: 'low' }])
+    await collect(f.route({ ...f.request(), reasoningEffort: 'high' }, () => []))
+    assert.equal(seen[2].reasoningEffort, 'low')
+  } finally { f.close() }
+})
