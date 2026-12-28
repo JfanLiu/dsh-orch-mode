@@ -50,7 +50,7 @@ function fixture() {
   let acpStream = async function* () { yield text('acp'); yield stop }
   const ctx = { get: key => services[key], on: () => () => {} }
   agent.ctx = ctx
-  const host = createOrchHost({ ctx, root, openStore: () => db }); services.dshOrchMode = host
+  const host = createOrchHost({ ctx, root, openStore: (_root, id) => id === session.id ? db : openOrchStore(root, id) }); services.dshOrchMode = host
   route = createPlannerPool(ctx, host)
   const request = () => ({ sessionId: session.id, signal: new AbortController().signal, messages: [], tools: [], toolHistory: { tools: [], updates: [] } })
   const rpc = payload => host.rpc('orch/pools', { sessionId: session.id, ...payload })
@@ -271,5 +271,83 @@ test('v018 planner exhaustion emits one structured failure and never emits rejec
     const chunks = await collect(f.route(f.request(), () => []))
     assert.equal(chunks.length, 1); assert.equal(chunks[0].reason.failure.code, 'POOL_EXHAUSTED')
     assert.equal(f.db.failover('planner').attempts.length, 2)
+  } finally { f.close() }
+})
+
+test('v018 orch_manage list.models mirrors a configured executor pool and stays complete when the pool is empty', async () => {
+  const f = fixture()
+  try {
+    let listed = await f.host.manage(f.agent, { action: 'list' })
+    assert.deepEqual(listed.models, [A, B])
+
+    assert.equal((await f.rpc({ action: 'save', role: 'executor', scope: 'global', entries: [entry(B)] })).ok, true)
+    listed = await f.host.manage(f.agent, { action: 'list' })
+    assert.deepEqual(listed.models, [B])
+
+    assert.equal((await f.rpc({ action: 'save', role: 'executor', scope: 'global', entries: [] })).ok, true)
+    listed = await f.host.manage(f.agent, { action: 'list' })
+    assert.deepEqual(listed.models, [A, B])
+  } finally { f.close() }
+})
+
+test('v018 orch_manage create rejects executor models outside a non-empty executor pool', async () => {
+  const f = fixture()
+  try {
+    assert.equal((await f.rpc({ action: 'save', role: 'executor', scope: 'session', entries: [entry(A)] })).ok, true)
+    await assert.rejects(
+      () => f.host.manage(f.agent, { action: 'create', group: false, executors: [{ name: 'outsider', model: B }] }),
+      error => error.code === 'invalid-input' && /executor pool/i.test(error.message),
+    )
+    assert.deepEqual(f.host.state(f.session, f.agent).executors.map(member => member.name), ['默认'])
+
+    const created = await f.host.manage(f.agent, { action: 'create', group: false, executors: [{ name: 'inside', model: A }] })
+    assert.deepEqual(created.executors.map(member => [member.name, member.model]), [['默认', A], ['inside', A]])
+  } finally { f.close() }
+})
+
+test('v018 executor selection and dispatch stay inside a non-empty executor pool', async () => {
+  const f = fixture()
+  try {
+    // Simulate a selection saved while the executor pool was unset.
+    f.db.select(B, false, undefined, { provider: 'p', model: 'b' })
+    assert.equal((await f.rpc({ action: 'save', role: 'executor', scope: 'session', entries: [entry(A)] })).ok, true)
+
+    const denied = await f.host.rpc('orch/select', { sessionId: f.session.id, model: B })
+    assert.equal(denied.ok, false)
+    assert.match(denied.error.message, /executor pool/i)
+    assert.equal(f.host.state(f.session, f.agent).executor, A)
+
+    const seen = []
+    const result = await f.run(async request => {
+      seen.push(request.model)
+      return { status: 'completed', text: 'ok', iterations: 1 }
+    })
+    assert.equal(result.status, 'completed')
+    assert.deepEqual(seen, ['a'])
+    assert.equal(f.db.selection(), A)
+  } finally { f.close() }
+})
+
+test('v018 existing team members cannot dispatch a model outside a non-empty executor pool', async () => {
+  const f = fixture()
+  try {
+    await f.host.manage(f.agent, {
+      action: 'create',
+      executors: [{ name: 'runner', model: A }, { name: 'other', model: B }],
+    })
+    assert.equal((await f.rpc({ action: 'save', role: 'executor', scope: 'session', entries: [entry(A)] })).ok, true)
+
+    const seen = []
+    const result = await f.host.run({
+      args: { mode: 'autonomous', executor: 'other', instruction: 'Do the work' },
+      toolContext: { agent: f.agent, signal: new AbortController().signal, callId: 'call-team' },
+      context: f.agent.ctx,
+      runExecutor: async request => {
+        seen.push(request.model)
+        return { status: 'completed', text: 'ok', iterations: 1 }
+      },
+    })
+    assert.equal(result.status, 'completed')
+    assert.deepEqual(seen, ['a'])
   } finally { f.close() }
 })

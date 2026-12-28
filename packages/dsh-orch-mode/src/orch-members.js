@@ -11,7 +11,7 @@ function teamState(db) {
   return state
 }
 
-export function createMembers({ storeFor, open, catalog, selection, busy, select, controlsFor, release }) {
+export function createMembers({ storeFor, open, catalog, selection, executorPool = () => [], busy, select, controlsFor, release }) {
   const key = (session, member) => slotKey(session.id,member.id)
   const dbFor = (session, member) => member.id === MAIN ? storeFor(session) : open(key(session,member))
   const rows = session => roster(storeFor(session))
@@ -19,7 +19,8 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
   function list(session,agent,brief=false) {
     const models=brief ? [] : catalog()
     return rows(session).map(m=>{
-      const db=dbFor(session,m), picked=db.selection() || selection(db,models,session,agent)
+      const db=dbFor(session,m), saved=db.selection(), pool=executorPool(session)
+      const picked=saved && (!pool.length || pool.some(entry=>entry.id===saved)) ? saved : selection(db,models,session,agent)
       const {provider,model}=executorRoute(picked)
       const info={...m,tags:m.tags ?? [],model,selection:picked,childId:db.childSessionId(),...runState(db,busy.has(key(session,m)))}
       return brief ? info : {...info,options:db.options('executor',provider,model),usage:db.totals().executor}
@@ -41,8 +42,13 @@ export function createMembers({ storeFor, open, catalog, selection, busy, select
       if(entries[i].task!==undefined) m.task=cleanTask(entries[i].task)
     })
     const models=catalog(),fallback=selection(db,models,session,agent)
+    const pool=executorPool(session),poolIds=new Set(pool.map(entry=>entry.id)),restricted=pool.length>0
     // Resolve every structured choice before mutating any slot.
-    const routes=entries.map(entry=>native(entry.model ?? fallback,models))
+    const routes=entries.map(entry=>{
+      const target=native(entry.model ?? fallback,models)
+      if (restricted && !poolIds.has(target.id)) throw invalid(`Executor model "${target.id}" is not in the executor pool.`)
+      return target
+    })
     if ((roster(db).length===1 && busy.has(session.id)) || added.some(m=>busy.has(key(session,m)))) throw invalid('Executor busy.')
     if (fromUI && entries[0].reasoningEffort!=null && !controlsFor(db,'executor',executorRoute(routes[0].id),models).efforts.includes(entries[0].reasoningEffort)) throw invalid('Unsupported reasoning effort')
     added.forEach((m,i)=>{
