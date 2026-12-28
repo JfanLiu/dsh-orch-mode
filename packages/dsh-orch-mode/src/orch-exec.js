@@ -15,6 +15,7 @@ import {
 } from './orch-generic-executor.js'
 import { diag } from './log.js'
 import { toAbortError, throwIfAborted } from './orch-abort.js'
+import { DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_CALLS } from './orch-budget.js'
 
 const active = new Set()
 const MODES = new Set(['consult', 'step', 'propose', 'autonomous'])
@@ -238,8 +239,8 @@ export async function runOrchExecution({ ctx, agent, signal: callerSignal, model
   if (typeof instruction !== 'string' || !instruction.trim() || instruction.length > 128_000 || typeof model !== 'string' || !model.trim()) throw new TypeError('A model and bounded, nonempty delegation are required.')
   if (allowedTools != null && (!Array.isArray(allowedTools) || !allowedTools.every(n => typeof n === 'string'))) throw new TypeError('allowedTools must be a list of DSH tool names when given.')
   if (!['readExecution', 'saveExecution', 'record'].every(k => typeof store?.[k] === 'function')) throw new TypeError('A session-bound durable execution store is required.')
-  const maxIterations = count(limits.maxIterations, 60, 1, 120)
-  const maxToolCalls = Math.min(mode === 'step' ? 1 : 200, count(limits.maxToolCalls, 80, 0, 200))
+  const maxIterations = count(limits.maxIterations, DEFAULT_MAX_ITERATIONS, 1, 120)
+  const maxToolCalls = Math.min(mode === 'step' ? 1 : 200, count(limits.maxToolCalls, DEFAULT_MAX_TOOL_CALLS, 0, 200))
   let maxTokens = count(limits.maxTokens, undefined, 1, 524_288)
   const duration = count(limits.timeoutMs, 900_000, 1, 900_000)
   access = mode === 'consult' || mode === 'propose' ? 'read-only' : access

@@ -4,6 +4,7 @@ import { operatorBox, serviceOf } from './orch-exec-tools.js'
 import { ARCHIVE_CAP, compactEvidenceRefs, dedupeReportsAgainstText, formatHandoffAnswer, operatorEvidence, operatorInput, operatorLabel, readable } from './orch-exec-evidence.js'
 import { executorId } from './orch-executor.js'
 import { throwIfAborted } from './orch-abort.js'
+import { DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_CALLS } from './orch-budget.js'
 
 const TOOL_NAMES = new Set(['read', 'glob', 'grep', 'read_image', 'write', 'edit', 'bash', 'pwsh',
   'orch_memory', 'read_dsh_session', 'session_search', 'session_event_search', 'session_event_read', 'report_to_planner'])
@@ -61,8 +62,8 @@ export async function runExternalExecutor(entry, request, executionKey) {
   const { agent, toolContext, store, provider, model, mode, instruction, context, onLimit, reasoningEffort } = request
   const sessionId = agent.session.id, runId = randomUUID()
   const access = mode === 'consult' || mode === 'propose' ? 'read-only' : request.access
-  const limits = Object.freeze({ ...request.limits, maxIterations: request.limits.maxIterations ?? 60,
-    maxToolCalls: Math.min(mode === 'step' ? 1 : 200, request.limits.maxToolCalls ?? 80), timeoutMs: request.limits.timeoutMs ?? 900_000 })
+  const limits = Object.freeze({ ...request.limits, maxIterations: request.limits.maxIterations ?? DEFAULT_MAX_ITERATIONS,
+    maxToolCalls: Math.min(mode === 'step' ? 1 : 200, request.limits.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS), timeoutMs: request.limits.timeoutMs ?? 900_000 })
   const controller = new AbortController(), steer = new AbortController(), deadline = AbortSignal.timeout(limits.timeoutMs)
   const signal = AbortSignal.any([request.signal, controller.signal, steer.signal, deadline].filter(Boolean))
   const allowedTools = [...TOOL_NAMES].filter(name => request.allowedTools == null || request.allowedTools.includes(name))

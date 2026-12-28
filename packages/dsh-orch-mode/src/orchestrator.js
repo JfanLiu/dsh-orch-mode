@@ -4,6 +4,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import { runNativeExecutor } from './orch-native.js'
 import { registerMemTool } from './orch-mem.js'
 import { isExternalMcpTool, isPlannerBlockedTool, plannerBlockedErrorText } from './orch-policy.js'
+import { DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_CALLS } from './orch-budget.js'
 
 const PLANNER_META_TOOLS = new Set(['orch_work', 'orch_memory', 'mem'])
 
@@ -132,13 +133,18 @@ export function apply(ctx, config = {}) {
       title: {type:'string',description:'Alias if task omitted.'},
       tags:tagSchema('Optional: replace public labels with verified milestones or blockers. Omit or [] to keep. No secrets.'),
       ephemeral: {type:'boolean',description:'Optional fast-lane one-shot run: skips prior executor history and does not persist this run back.'},
+      max_iterations: {type:'integer',description:`Optional delegation iteration cap (1–120; default ${DEFAULT_MAX_ITERATIONS}).`},
+      max_tool_calls: {type:'integer',description:`Optional delegation tool-call cap (0–200; default ${DEFAULT_MAX_TOOL_CALLS}).`},
       instruction: { type: 'string', required: true, description: 'Message for the persistent executor. Include constraints or answer its question.' },
     },
     timeoutMs: 15 * 60 * 1000,
     isConcurrencySafe: () => false,
     async execute(args, toolContext) {
       try {
-        const reply = await host.run({ args: { mode: 'autonomous', teamDispatch:true, background:args.background, ephemeral:args.ephemeral===true, executor:args.executor, task:args.task, title:args.title, tags:args.tags, instruction: args.instruction }, toolContext, context: ctx, runExecutor: runNativeExecutor })
+        const reply = await host.run({ args: { mode: 'autonomous', teamDispatch:true, background:args.background, ephemeral:args.ephemeral===true, executor:args.executor, task:args.task, title:args.title, tags:args.tags,
+          ...(args.max_iterations === undefined ? {} : { max_iterations: args.max_iterations }),
+          ...(args.max_tool_calls === undefined ? {} : { max_tool_calls: args.max_tool_calls }),
+          instruction: args.instruction }, toolContext, context: ctx, runExecutor: runNativeExecutor })
         // Optional host metadata may be undefined; DSH requires lossless JSON.
         const { process: _actions, ...handoff } = reply
         return JSON.parse(JSON.stringify({ ...handoff, role: 'executor' }))

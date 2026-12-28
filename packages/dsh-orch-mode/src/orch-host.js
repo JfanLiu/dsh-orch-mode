@@ -9,6 +9,7 @@ import { buildCandidateQueue, classifyFailure, createPoolDefaults, healthRecord,
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { runNativeExecutor } from './orch-native.js'
+import { DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_CALLS } from './orch-budget.js'
 import { randomUUID } from 'node:crypto'
 import { appendExternalExecutors, externalOperatorAdmitted, runExternalExecutor } from './orch-external.js'
 import { deliverOrchCompletion } from './orch-async-delivery.js'
@@ -962,8 +963,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           evidence: failureRef ?? latestRef,
           brief: briefRef,
           budget: {
-            maxIterations: limits.maxIterations ?? 60,
-            maxToolCalls: mode === 'step' ? Math.min(1, limits.maxToolCalls ?? 80) : (limits.maxToolCalls ?? 80),
+            maxIterations: limits.maxIterations ?? DEFAULT_MAX_ITERATIONS,
+            maxToolCalls: mode === 'step' ? Math.min(1, limits.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS) : (limits.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS),
             hit: limitReason !== undefined,
             ...(limitReason ? { reason: limitReason } : {}),
           },
@@ -1060,8 +1061,8 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         role: 'executor', status: 'running', iterations: 0, toolCalls: 0, refs: [], process: [],
         text: `Delegation submitted and running in the background (task ${callId}). Its result will arrive as a new message in this session; do not resubmit it. Meanwhile you may answer the user or do planner-only work.`,
         budget: {
-          maxIterations: limits.maxIterations ?? 60,
-          maxToolCalls: mode === 'step' ? Math.min(1, limits.maxToolCalls ?? 80) : (limits.maxToolCalls ?? 80),
+          maxIterations: limits.maxIterations ?? DEFAULT_MAX_ITERATIONS,
+          maxToolCalls: mode === 'step' ? Math.min(1, limits.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS) : (limits.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS),
           hit: false,
         },
       }

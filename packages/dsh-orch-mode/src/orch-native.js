@@ -8,6 +8,7 @@ import { scrub } from './orch-store.js'
 import { registerExecutorSkill } from './orch-skills.js'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { runWithSpeedMode } from './orch-speed.js'
+import { DEFAULT_MAX_ITERATIONS, DEFAULT_MAX_TOOL_CALLS } from './orch-budget.js'
 
 const text = message => (message?.content ?? []).filter(x => x.type === 'text').map(x => x.text).join('\n')
 const NATIVE_READ_TOOLS = Object.freeze(['read', 'glob', 'grep', 'read_image'])
@@ -156,7 +157,7 @@ export async function runNativeExecutor(request) {
         } else pending.set(d.callId,{})
         toolCalls++
         // Delegation budgets do not apply to a user's direct conversation.
-        if (!request.direct && !limited && (toolCalls > (limits.maxToolCalls ?? 80) || iterations >= (limits.maxIterations ?? 60))) {
+        if (!request.direct && !limited && (toolCalls > (limits.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS) || iterations >= (limits.maxIterations ?? DEFAULT_MAX_ITERATIONS))) {
           limited = true
           queueMicrotask(stop)
         }
@@ -208,7 +209,7 @@ export async function runNativeExecutor(request) {
     if (completed && !request.direct) store.setHuman?.(delta.throughSeq)
     const result = {role:'executor',provider,model,iterations,toolCalls,refs,
       status:limited ? 'limited' : completed ? 'completed' : 'error',
-      ...(limited ? {limitReason:toolCalls > (limits.maxToolCalls ?? 80) ? 'max_tool_calls' : 'max_iterations'} : {}),
+      ...(limited ? {limitReason:toolCalls > (limits.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS) ? 'max_tool_calls' : 'max_iterations'} : {}),
       text:limited ? 'Executor budget reached.' : completed ? scrub(answer) : `Executor stopped: ${reason?.error?.message || reason?.kind || 'missing handoff'}`,
       ...(!completed && !limited ? {failureKind:toolCalls ? 'operator_uncertain' : 'unavailable',failureCode:reason?.error?.code || 'EXECUTOR_STOPPED'} : {})}
     if(received || updates.size) result.text=`[Planner updates: ${received} received by session, ${updates.size} unconfirmed. Verify compliance.]\n${result.text}`

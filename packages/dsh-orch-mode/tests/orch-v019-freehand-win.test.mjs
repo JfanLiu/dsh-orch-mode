@@ -234,7 +234,7 @@ test('v0.1.9 zero-loss output offload embeds exact x:N + offset for orch_memory 
     const toolText = toolMsg.content[0].text
     // Preserves tail summary AND trailing [meter]!
     assert.ok(toolText.includes('ALL_TESTS_SUMMARY_TAIL_LINE'), 'tail summary must remain visible after middle truncation')
-    assert.match(toolText, /\[meter\] iter=1\/60 calls=1\/80 ctx=18\.6k cache=35% elapsed=\d+s\/900s/)
+    assert.match(toolText, /\[meter\] iter=1\/100 calls=1\/120 ctx=18\.6k cache=35% elapsed=\d+s\/900s/)
 
     // Extract the exact ref & offset advertised to the model and query orch_memory!
     const match = /pages: \[\{ ref: "(x:\d+)", offset: (\d+) \}\]/.exec(toolText)
