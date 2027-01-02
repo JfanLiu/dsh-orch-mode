@@ -367,7 +367,11 @@ test('v018 executor selection and dispatch stay inside a non-empty executor pool
     })
     assert.equal(result.status, 'completed')
     assert.deepEqual(seen, ['a'])
-    assert.equal(f.db.selection(), A)
+    // Preserve the pre-pool saved selection so clearing the pool restores it.
+    assert.equal(f.db.selection(), B)
+
+    assert.equal((await f.rpc({ action: 'save', role: 'executor', scope: 'session', entries: [] })).ok, true)
+    assert.equal(f.host.state(f.session, f.agent).executor, B)
   } finally { f.close() }
 })
 
@@ -379,6 +383,24 @@ test('v018 existing team members cannot dispatch a model outside a non-empty exe
       executors: [{ name: 'runner', model: A }, { name: 'other', model: B }],
     })
     assert.equal((await f.rpc({ action: 'save', role: 'executor', scope: 'session', entries: [entry(A)] })).ok, true)
+
+    // Brief board listing resolves out-of-pool members instead of reporting null.
+    const board = await f.host.rpc('orch/board', { sessionId: f.session.id })
+    assert.equal(board.ok, true)
+    assert.equal(board.value.executors.find(member => member.name === 'other')?.model, 'a')
+
+    // Rejected UI team select must not persist reasoningEffort before failing pool validation.
+    const otherId = board.value.executors.find(member => member.name === 'other').id
+    const otherDb = openOrchStore(f.root, `${f.session.id}--${otherId}`)
+    try {
+      otherDb.setOption('executor', 'p', 'b', 'reasoningEffort', 'medium')
+      const rejected = await f.host.rpc('orch/team', { sessionId: f.session.id, action: 'select', executor: otherId, model: B, reasoningEffort: null })
+      assert.equal(rejected.ok, false)
+      assert.match(rejected.error.message, /executor pool/i)
+      assert.equal(otherDb.options('executor', 'p', 'b').reasoningEffort, 'medium')
+    } finally { otherDb.close() }
+    const afterReject = f.host.state(f.session, f.agent).executors.find(member => member.id === otherId)
+    assert.equal(afterReject.selection, A)
 
     const seen = []
     const result = await f.host.run({

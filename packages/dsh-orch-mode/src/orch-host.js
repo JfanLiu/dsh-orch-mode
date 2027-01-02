@@ -588,7 +588,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           const key = member ? team.key(session,member) : id
           if (['history','open','status'].includes(action)) {
             if (!current && ![...roster(main).map(m=>m.id),...(main.team()?.archived??[])].some(slot=>open(slotKey(id,slot)).activity.ownsChild(childId))) throw fault('invalid-input', 'Unknown executor session')
-            if (action === 'status') return {ok:true,value:{busy:current && sessionsBusy.has(key),archived:!current,name:member?.name,model:current ? executorRoute(db.selection()).model : undefined,error:chatErrors.get(childId)}}
+            if (action === 'status') return {ok:true,value:{busy:current && sessionsBusy.has(key),archived:!current,name:member?.name,model:current ? executorRoute(selection(db, catalog(), session, agent)).model : undefined,error:chatErrors.get(childId)}}
             if (action === 'open') {
               const { executorAddress } = await import('./orch-address.js')
               return {ok:true,value:await executorAddress(ctx,id,childId,member?.name,signal)}
@@ -596,7 +596,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
             const { chatHistory } = await import('./orch-chat-history.js')
             const page = await chatHistory(ctx, id, childId, before, current && main.branchReady?.())
             return { ok:true, value:{ ...page, busy:current && sessionsBusy.has(key), live:liveText.get(childId),
-              error:chatErrors.get(childId), archived:!current, model:current ? executorRoute(db.selection()).model : undefined } }
+              error:chatErrors.get(childId), archived:!current, model:current ? executorRoute(selection(db, catalog(), session, agent)).model : undefined } }
           }
           if (!current || !agent) throw fault('unavailable', 'This executor is no longer attached.')
           if (action === 'stop') {
@@ -822,7 +822,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         })
         if (rejected.length) throw fault('invalid-input', `Requested tools unavailable: ${rejected.slice(0, 8).join(', ')}${rejected.length > 8 ? `, and ${rejected.length - 8} more` : ''}.`)
       }
-      if (picked && db.selection() !== picked) db.select(picked, false, undefined, route)
+      if (!db.selection() && picked) db.select(picked, false, undefined, route)
       const callId = String(toolContext.callId ?? '')
       // One card spans all attempts, including automatic route changes and snapshot collection.
       const perform = async (execSignal, execToolContext) => {

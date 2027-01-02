@@ -1217,7 +1217,7 @@ window.__ModuleLoader__.load({
 					model: m.model
 				});
 			}
-			const executorItems = models.filter((m) => (m.roles ?? ["executor"]).includes("executor")).map((m) => ({
+			const allExecutorItems = models.filter((m) => (m.roles ?? ["executor"]).includes("executor")).map((m) => ({
 				id: m.id,
 				label: m.name,
 				kind: m.external ? "external" : "native",
@@ -1225,6 +1225,9 @@ window.__ModuleLoader__.load({
 				providerName: m.providerName ?? m.provider,
 				model: m.model
 			}));
+			const executorPoolEntries = Array.isArray(orchState.pools?.executor?.entries) ? orchState.pools.executor.entries : [];
+			const executorById = new Map(allExecutorItems.map((m) => [m.id, m]));
+			const executorItems = executorPoolEntries.length ? executorPoolEntries.map((entry) => executorById.get(entry.id)).filter(Boolean) : allExecutorItems;
 			const formatRoleValue = (info) => [info.label, info.effortLabel, info.speedLabel ? `⚡${info.speedLabel}` : null].filter(Boolean).join(" · ");
 			const rows = [{
 				id: "planner-model",
@@ -1258,6 +1261,7 @@ window.__ModuleLoader__.load({
 				label: t("orchExecutorLabel"),
 				value: formatRoleValue(executor),
 				items: executorItems,
+				allItems: allExecutorItems,
 				selected: executor.id,
 				disabled: orchState.saving === true,
 				searchable: executorItems.length >= 8
@@ -1828,7 +1832,9 @@ window.__ModuleLoader__.load({
 			const [editing, edit] = react.useState(null), [error, fail] = react.useState(null);
 			const [pending, pendingSet] = react.useState(false), active = react.useRef(false);
 			const members = state.executors, team = wide || quick || showTeam(members), disabled = pending || state.saving || state.error;
-			const models = state.models.filter(m => !m.external && m.roles.includes('executor'));
+			const allModels = state.models.filter(m => !m.external && m.roles.includes('executor'));
+			const poolEntries = Array.isArray(state.pools?.executor?.entries) ? state.pools.executor.entries : [];
+			const models = poolEntries.length ? poolEntries.map(entry => allModels.find(m => m.id === entry.id)).filter(Boolean) : allModels;
 			react.useEffect(() => store.board?.subscribe(() => {}), [store]);
 			function choose(action, member) {
 				fail(null);
@@ -1856,7 +1862,7 @@ window.__ModuleLoader__.load({
 				className:'dshOrchSeatRow dshOrchAddMember', onClick:()=>choose('add') }, `＋ ${t('orchTeamAdd')}`);
 			const rows = team && members.map(
 				m => {
-					const model = models.find(item => item.id === m.selection)?.name ?? m.model;
+					const model = allModels.find(item => item.id === m.selection)?.name ?? m.model;
 					const used = m.usage && (m.usage.uncachedInput ?? 0) + (m.usage.cacheRead ?? 0) + (m.usage.cacheWrite ?? 0) + (m.usage.output ?? 0);
 					const title = [model,m.options?.reasoningEffort].filter(Boolean).join(' · ');
 					const chat = m.childId ? fill(t('orchTeamOpen'), {name:m.name}) : t('orchNoChat');
@@ -2038,7 +2044,8 @@ window.__ModuleLoader__.load({
 				recordVerdict(await store.setPolicy(mode, "session"), "orchSettingFailed");
 			}
 			const plannerPoolItems = rows.find((r) => r.id === "planner-model")?.items ?? [];
-			const executorPoolItems = rows.find((r) => r.id === "executor-model")?.items ?? [];
+			const executorRow = rows.find((r) => r.id === "executor-model");
+			const executorPoolItems = executorRow?.allItems ?? executorRow?.items ?? [];
 			const rawTotalOf = (u) => {
 				if (!u || !(u.reported > 0)) return 0;
 				return (u.uncachedInput ?? 0) + (u.output ?? 0) + (u.cacheSamples > 0 ? u.cacheRead ?? 0 : 0) + (u.writeSamples > 0 ? u.cacheWrite ?? 0 : 0);

@@ -147,3 +147,51 @@ test('current effort is highlighted; Escape cancels expansion, explicit provider
   c.toggle('effort'); c.options('effort')[0].onClick(); c.confirm()
   assert.deepEqual(c.saved, [{ action: 'select', executor: 'worker', model: 'llm:b/orion', reasoningEffort: null }])
 })
+
+test('non-empty executor pool filters executor and team pickers while keeping full pool editor catalog', () => {
+  let loader, cursor = 0
+  const hooks = []
+  const ui = {
+    useEffect() {}, useRef: current => ({ current }), useMemo: fn => fn(), useSyncExternalStore: (_, get) => get(),
+    useState(initial) {
+      const i = cursor++
+      if (!(i in hooks)) hooks[i] = initial
+      return [hooks[i], v => { hooks[i] = typeof v === 'function' ? v(hooks[i]) : v }]
+    },
+  }
+  const jsx = (type, props) => type.name === 'TeamRoster' ? type(props) : { ...props, type }
+  vm.runInNewContext(source.replace('exports.apply = apply;', 'exports.Seat = OrchModelCapsule; exports.apply = apply;'), {
+    window: { __ModuleLoader__: { load(s) { loader = s } } },
+  })
+  const { Seat } = loader.factory(id => id === 'react' ? ui : { jsx, jsxs: jsx })
+  const state = {
+    enabled: true,
+    executor: 'llm:c/plain',
+    models: models.map(m => ({ ...m, roles: ['executor'] })),
+    pools: { planner: { entries: [], scope: 'global' }, executor: { entries: [{ id: 'llm:c/plain' }, { id: 'llm:a/orion' }], scope: 'session' } },
+    controls: { planner: controls, executor: controls },
+    planner: controls,
+    executors: [{ id: 'main', name: 'A', model: 'plain', selection: 'llm:c/plain', childId: 'one' }],
+  }
+  const store = { getSnapshot: () => state }
+  function nodes(n) { return n?.type ? [n, ...[n.children].flat(4).flatMap(nodes)] : [] }
+  function render() {
+    cursor = 0
+    return nodes(Seat({ composer: { forSession: () => store }, t: k => k, sessionId: 'parent' }))
+  }
+  // Open executor menu and expand executor-model picker -> only pool models in pool order.
+  render().find(n => n.type === 'button' && n['data-menu'] === 'executor').onClick()
+  render().find(n => n.className === 'dshOrchSeatRow').onClick()
+  const executorPickerIds = render().filter(n => n.className === 'dshOrchSeatOption').map(n => n.title)
+  assert.deepEqual(executorPickerIds, ['Plain · Offline', 'Orion · Cloud One'])
+
+  // Opening add-member TeamEditor passes only pool models in pool order.
+  render().find(n => n.className === 'dshOrchSeatRow dshOrchAddMember').onClick()
+  const teamEditor = render().find(n => n.type?.name === 'TeamEditor')
+  assert.deepEqual(teamEditor.models.map(m => m.id), ['llm:c/plain', 'llm:a/orion'])
+
+  // Opening settings -> executor OrchPoolEditor keeps full catalog so users can add models back.
+  render().find(n => n.type === 'button' && n['data-menu'] === 'settings').onClick()
+  const poolEditor = render().filter(n => n.type?.name === 'OrchPoolEditor').find(n => n.role === 'executor')
+  assert.deepEqual(poolEditor.availableItems.map(m => m.id), ['llm:a/orion', 'llm:b/orion', 'llm:c/plain'])
+})

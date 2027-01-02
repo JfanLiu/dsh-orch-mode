@@ -17,10 +17,12 @@ export function createMembers({ storeFor, open, catalog, selection, executorPool
   const rows = session => roster(storeFor(session))
   const owner = (session,childId) => rows(session).find(m=>dbFor(session,m).childSessionId()===childId)
   function list(session,agent,brief=false) {
-    const models=brief ? [] : catalog()
+    let models = brief ? null : catalog()
+    const pool = executorPool(session)
+    const listModels = () => (models ??= catalog())
     return rows(session).map(m=>{
-      const db=dbFor(session,m), saved=db.selection(), pool=executorPool(session)
-      const picked=saved && (!pool.length || pool.some(entry=>entry.id===saved)) ? saved : selection(db,models,session,agent)
+      const db=dbFor(session,m), saved=db.selection()
+      const picked=saved && (!pool.length || pool.some(entry=>entry.id===saved)) ? saved : selection(db,listModels(),session,agent)
       const {provider,model}=executorRoute(picked)
       const info={...m,tags:m.tags ?? [],model,selection:picked,childId:db.childSessionId(),...runState(db,busy.has(key(session,m)))}
       return brief ? info : {...info,options:db.options('executor',provider,model),usage:db.totals().executor}
@@ -88,10 +90,13 @@ export function createMembers({ storeFor, open, catalog, selection, executorPool
     const main=storeFor(session), m=memberOf(main,payload.executor), db=dbFor(session,m), id=key(session,m)
     if (payload.action==='select') {
       const target=native(payload.model,catalog()), route=executorRoute(target.id)
+      const pool=executorPool(session)
+      if (pool.length && !pool.some(entry=>entry.id===target.id)) throw invalid(`Executor model "${target.id}" is not in the executor pool.`)
       const effort=payload.reasoningEffort
       if (effort!=null && !controlsFor(db,'executor',route,catalog()).efforts.includes(effort)) throw invalid('Unsupported reasoning effort')
+      const res = select(session,agent,target.id,false,undefined,m)
       if (effort!==undefined) db.setOption('executor',route.provider,route.model,'reasoningEffort',effort)
-      return select(session,agent,target.id,false,undefined,m)
+      return res
     }
     if (db.receipt?.() && !db.receipt().read) throw invalid('Collect the pending result first with orch_wait.')
     if (busy.has(id)) throw invalid('Wait for this executor to finish.')
