@@ -34,7 +34,12 @@ export function createPlannerPool(ctx, host) {
     const iterator = await internal.run(true, async () => {
       const llm = service('llm')
       const prepared = await llm.prepareCall({ ...route, ...(candidate.reasoningEffort ? { reasoningEffort: candidate.reasoningEffort } : {}) }, request.signal)
-      return withSpeedModeIterable(route, speedMode, () => project({ ...marked, ...route, ...prepared.config, __orchPlannerManaged: true }, options => prepared.stream(options)))[Symbol.asyncIterator]()
+      const target = { ...marked, ...route, ...prepared.config, __orchPlannerManaged: true }
+      // A candidate without its own reasoningEffort is prepared without one.
+      // Do not let the original request's selected effort leak into the merged
+      // dispatch config, or DSH rejects the prepared call as changed.
+      if (prepared.config.reasoningEffort === undefined) delete target.reasoningEffort
+      return withSpeedModeIterable(route, speedMode, () => project(target, options => prepared.stream(options)))[Symbol.asyncIterator]()
     })
     try {
       while (true) {
