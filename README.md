@@ -71,7 +71,7 @@
 dsh plugin --profile web add dsh-orch-mode
 
 # 2. 可选：安装 Antigravity ACP 适配器（GitHub Release）
-dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.5/dsh-antigravity-acp-0.2.5.tgz
+dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.6/dsh-antigravity-acp-0.2.6.tgz
 ```
 
 安装完成后重启 DSH，在会话模式选择器中切到 **Orchestrator** 即可使用。后续升级 `dsh-orch-mode` 直接运行：

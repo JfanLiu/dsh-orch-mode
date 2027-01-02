@@ -11,6 +11,15 @@
 dsh plugin --profile web add dsh-orch-mode
 ```
 
+## 0.2.6 · DSH 0.3 / 0.4（执行池白名单、委派预算控制与上下文/推理强度修复）
+
+- **执行者候选池白名单约束与前端联动**（PR #3 + 完善）：执行池为空时保持全部模型可选；配置了非空执行池后，执行池即作为严格白名单约束 `orch_manage list/create`、`orch/select`、`orch/team`、派发与直聊，前端「切换执行者模型」与「团队成员选模型」下拉框同步按执行池过滤（执行池编辑弹窗仍保留全量目录以便增删），旧会话已保存的池外绑定在运行时安全回退至池内模型而不覆盖原存档（清空池后可自动还原）。
+- **透出单次委派预算控制与交接预算明细**（PR #4）：`orch_work` 新增可选参数 `max_iterations`（1–120，默认 100）与 `max_tool_calls`（0–200，默认 120），各执行路径默认预算统一由 60/80 提升至 100/120；`[Orch join]` 交接结果新增 `budget` 字段（含 `reason`、`iterations`、`toolCalls`、`maxIterations`、`maxToolCalls`），方便 Planner 遇到 `limited` 时识别瓶颈并按需调大上限。
+- **修复大输出上限模型上下文预算为负**（PR #1）：当模型目录配置 `maxTokens >= contextWindow`（如 `1048576 / 1048576`）时，将输出预留上限封顶在 `max(1, floor(window / 2))`、总预留封顶在 `window`，避免输入预算变负拦截最小请求。
+- **修复 Planner 池未指定推理强度时触发 `INVALID_PREPARED_CALL`**（PR #2）：当 Planner 池候选省略 `reasoningEffort` 时清理从原始请求继承的推理强度，避免与 `prepareCall` 配置不一致被 DSH 校验拒绝。
+
+感谢 [@pkzhou](https://github.com/pkzhou) 提交的 4 个高质量 PR！
+
 ## 0.2.5 · DSH 0.3 / 0.4（适配 DSH 0.4.0-rc.1、派发同步看板与运行中控制）
 
 - **适配 DeepSeek Harness 0.4.0-rc.1**：放宽 `engines.dsh` 与 DSH `peerDependencies` 至 `>=0.3.0-rc.1 <0.5.0-0`（同时兼容 0.3.x 与 0.4.x）；按需技能查找（`orch-skills.js`）兼容 0.4 新增的 `execHostPolicy.canSwitchHosts` 与 `hostIsOnlyMachine` 接口，并在实机 `0.4.0-rc.1` Web 宿主中完成加载与会话实测验证。
