@@ -128,11 +128,20 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     return { provider: null, model: null }
   }
 
+  const canUseAsExecutor = entry => Boolean(entry && (!entry.external || (entry.roles ?? ['executor']).includes('executor')))
   const selection = (db, list, session, agent) => {
+    const pool = executorPool(session)
     const saved = db.selection()
-    if (saved) return saved
     const planner = plannerRouteOf(session, agent)
     const preferred = planner.provider && planner.model ? executorId(planner.provider, planner.model) : null
+    const usable = id => Boolean(id) && list.some(m => m.id === id && canUseAsExecutor(m))
+    if (pool.length) {
+      const inPool = id => usable(id) && pool.some(entry => entry.id === id)
+      if (inPool(saved)) return saved
+      if (inPool(preferred)) return preferred
+      return pool.map(entry => entry.id).find(inPool) ?? null
+    }
+    if (saved) return saved
     if (preferred && list.some(m => m.id === preferred)) return preferred
     return list[0]?.id ?? null
   }
@@ -156,6 +165,12 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
   }
 
   const effectivePool = (db, role) => ({ entries: db.pool(role) ?? defaults.read()[role], scope: db.pool(role) === null ? 'global' : 'session' })
+  const executorPool = session => effectivePool(storeFor(session), 'executor').entries
+  const listedExecutorModels = (session, list = catalog()) => {
+    const pool = executorPool(session)
+    if (!pool.length) return list.filter(m => !m.external).map(m => m.id).slice(0, 80)
+    return pool.map(entry => entry.id).filter(id => list.some(m => m.id === id && !m.external))
+  }
   const plannerPolicy = session => {
     const defaultMode = policyDefaults.read().plannerTools
     if (!attached(session)) return { mode: defaultMode, scope: 'global', defaultMode, sessionMode: null }
@@ -292,6 +307,10 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (!target || (target.external && !(target.roles ?? ['executor']).includes('executor'))) {
       throw fault('invalid-input', 'The selected execution model is not in the current directory')
     }
+    const pool = executorPool(session)
+    if (pool.length && !pool.some(entry => entry.id === model)) {
+      throw fault('invalid-input', 'The selected execution model is not in the executor pool')
+    }
     const controller = sessionsBusy.get(team.key(session,member))
     if (controller && confirmReset) throw fault('orch-busy', 'Wait for the current execution to finish')
     const current = selection(db, list, session, agent), to = executorRoute(model)
@@ -310,7 +329,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
     if (reset) { db.bumpRouteEpoch(to); stopWorkers(session.id, to) }
   }
 
-  const team = createMembers({storeFor,open,catalog,selection,busy:sessionsBusy,select:selectExecutor,controlsFor,release:key=>close(key)})
+  const team = createMembers({storeFor,open,catalog,selection,executorPool,busy:sessionsBusy,select:selectExecutor,controlsFor,release:key=>close(key)})
   const mailJobs=new Map(), mail=mailbox(team,mailJobs)
   let disposed=false
   const steering=new WeakMap()
@@ -511,7 +530,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         const progress=startedAt && end ? {elapsed_ms:Math.max(0,end-startedAt),...team.dbFor(session,member).activity?.progress?.()} : undefined
         return {name,duty,model:selection,busy,intervened,unread,tags,status,task,progress,main:member.id===MAIN}
       }),
-        models:catalog().filter(m=>!m.external).map(m=>m.id).slice(0,80) }
+        models:listedExecutorModels(session) }
     },
     recordPlannerAux: (session, e) => storeFor(session).recordUsage('planner', e),
     whenDetachedIdle(id) { return detachedTasks.get(id) ?? Promise.resolve() },
@@ -586,8 +605,9 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
           }
           if (action !== 'send' || typeof text !== 'string' || !text.trim() || text.length > 64000) throw fault('invalid-input', 'Expected 1–64000 characters')
           if (sessionsBusy.has(key)) throw fault('orch-busy', 'Executor busy. Wait or stop it first.')
-          const route = executorRoute(db.selection())
-          if (!route.provider || !route.model || catalog().some(e=>e.id===db.selection() && e.external)) throw fault('unavailable', 'Select a native executor model.')
+          const picked = selection(db, catalog(), session, agent)
+          const route = executorRoute(picked)
+          if (!route.provider || !route.model || !catalog().some(e => e.id === picked && !e.external)) throw fault('unavailable', 'Select a native executor model.')
           const controller = new AbortController()
           const toolContext = { agent, toolStep:ToolStep.capture(agent.ctx.tools, agent), signal:controller.signal }
           sessionsBusy.set(key, controller)
@@ -756,7 +776,11 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
       if (memberOf(main,member.id).name!==member.name || multi !== (roster(main).length>1)) throw fault('orch-busy','Team changed. Refresh the roster.')
       const list = catalog(), picked = selection(db, list, session, agent), route = executorRoute(picked), { provider, model } = route
       const chosen = list.find(m => m.id === picked)
-      const hasPool = !multi && effectivePool(db, 'executor').entries.length > 0
+      const pooled = executorPool(session)
+      const hasPool = pooled.length > 0
+      if (hasPool && (!picked || !pooled.some(entry => entry.id === picked))) {
+        throw fault('unavailable', 'No available model from the configured executor pool; check the executor pool and provider catalog.')
+      }
       if (multi && chosen?.external) throw fault('unavailable','Select a native executor model for parallel work.')
       if (!chosen && !hasPool) throw fault('unavailable', 'The selected execution model is unavailable; choose a route from the Orchestrator menu')
       const mode = args.mode, requestedAccess = (args.access == null || args.access === '') ? 'workspace' : args.access
@@ -798,7 +822,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         })
         if (rejected.length) throw fault('invalid-input', `Requested tools unavailable: ${rejected.slice(0, 8).join(', ')}${rejected.length > 8 ? `, and ${rejected.length - 8} more` : ''}.`)
       }
-      if (!db.selection() && picked) db.select(picked, false, undefined, route)
+      if (picked && db.selection() !== picked) db.select(picked, false, undefined, route)
       const callId = String(toolContext.callId ?? '')
       // One card spans all attempts, including automatic route changes and snapshot collection.
       const perform = async (execSignal, execToolContext) => {
@@ -843,7 +867,7 @@ export function createOrchHost({ ctx, root, openStore = openOrchStore }) {
         }
         const briefRef = db.record({ type: 'brief', text: `${mode} (${access}) — ${instruction}` })
         let latestRef = briefRef
-        const pool = multi ? [] : effectivePool(db, 'executor').entries
+        const pool = multi ? [] : pooled
         const queue = pool.length ? buildCandidateQueue({ activeId: picked, pool, healthMap: db.routeHealth('executor') })
           : { candidates: picked ? [{ id: picked }] : [], skipped: [] }
         const attempts = queue.skipped.map(item => ({ id: item.id, skipped: true, reason: item.reason }))
