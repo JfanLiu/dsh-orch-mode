@@ -71,7 +71,7 @@ Copy and run directly (use `--profile web` for Web, or `--profile desktop` for D
 dsh plugin --profile web add dsh-orch-mode
 
 # 2. Optional: Antigravity ACP adapter (GitHub Release)
-dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.6/dsh-antigravity-acp-0.2.6.tgz
+dsh plugin --profile web add https://github.com/JfanLiu/dsh-orch-mode/releases/download/v0.2.7/dsh-antigravity-acp-0.2.7.tgz
 ```
 
 Restart DSH after installing and pick **Orchestrator** in the mode bar. To upgrade `dsh-orch-mode` later:

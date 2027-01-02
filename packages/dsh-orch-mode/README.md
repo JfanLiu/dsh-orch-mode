@@ -11,6 +11,11 @@
 dsh plugin --profile web add dsh-orch-mode
 ```
 
+## 0.2.7 · DSH 0.3 / 0.4（执行者 `read_image` 跨模态校验兜底与 ACP 续传保图）
+
+- **修复原生执行者 `read_image` 跨模态模型能力校验与安全兜底**（`src/orch-native.js`）：`readToolsFor(request, child)` 按执行者模型 `inputModalities` 判定图像能力——纯文本执行者直接拒绝读图；当纯文本规划器拒绝 `read_image` 而视觉执行者支持图像时，严格校验 `sandboxPolicy` 工作区边界、文件扩展名与 PNG/JPEG/WebP/GIF 魔数及 `attachments.imageLimits` 后安全兜底落盘并返回标准图文块。
+- **配套 `dsh-antigravity-acp` 修复 `read_image` 续传保图与能力透传**（`src/turn-runner.mjs`）：`toolResultPayload` 透传 catalog `supportsImage` 并在不支持图像时优雅降级；`toolReceiptText` 遇到图片块输出 `[image attached]` 消除 `undefined`；detached 超时续传、停滞 retry 与空响应恢复均通过 `receiptImageBlocks` 保留 `{ type: 'image', data, mimeType }` 块。
+
 ## 0.2.6 · DSH 0.3 / 0.4（执行池白名单、委派预算控制与上下文/推理强度修复）
 
 - **执行者候选池白名单约束与前端联动**（PR #3 + 完善）：执行池为空时保持全部模型可选；配置了非空执行池后，执行池即作为严格白名单约束 `orch_manage list/create`、`orch/select`、`orch/team`、派发与直聊，前端「切换执行者模型」与「团队成员选模型」下拉框同步按执行池过滤（执行池编辑弹窗仍保留全量目录以便增删），旧会话已保存的池外绑定在运行时安全回退至池内模型而不覆盖原存档（清空池后可自动还原）。

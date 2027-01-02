@@ -178,3 +178,94 @@ test('readToolsFor proxies parent read/glob/grep/read_image as concurrency-safe 
   defs.set('read_image', { name: 'read_image' })
   await assert.rejects(imgTool.execute({ file_path: '/tmp/chart.png' }, { signal: control.signal }), /admission changed/)
 })
+
+test('readToolsFor rescues read_image for vision executor when text-only planner refuses, enforcing workspace bounds and image validation', async () => {
+  const control = new AbortController()
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d])
+  const def = { name: 'read_image', description: 'Read image', parameters: { type: 'object', properties: { file_path: { type: 'string' } }, required: ['file_path'] } }
+  const savedCalls = []
+  const registry = {
+    get: name => name === 'read_image' ? def : undefined,
+    async execute(input) {
+      return {
+        results: [{
+          callId: input.calls[0].id,
+          result: {
+            isError: true,
+            error: { code: 'MODEL_DOES_NOT_SUPPORT_IMAGES' },
+            content: [{ type: 'text', text: 'cannot read image: model planner-text does not declare image input' }],
+          },
+        }],
+      }
+    },
+  }
+  const services = new Map([
+    ['llm', { async resolveModelInfo(_p, model) { return { inputModalities: model === 'vision-exec' ? ['text', 'image'] : ['text'] } } }],
+    ['sandboxPolicy', { resolve: () => ({ mode: 'workspace-write', workspaceRoot: '/ws' }) }],
+    ['workingDirectory', { get: () => '/ws' }],
+    ['fs', {
+      async resolve(p, { cwd } = {}) { return p.startsWith('/') ? p : (cwd ?? '/ws') + '/' + p },
+      contains: (root, target) => target === root || target.startsWith(root + '/'),
+      async readBytes(target) { return target.endsWith('bad.png') ? Buffer.from('not-an-image-at-all') : pngBytes },
+    }],
+    ['attachments', {
+      imageLimits: { maxImageBytes: 1024 * 1024, maxMessageImageBytes: 1024 * 1024, mediaTypes: ['image/png', 'image/jpeg'] },
+      async saveImage(input) {
+        savedCalls.push(input)
+        return { attachmentId: 'att-rescued', mediaType: input.mediaType, width: 64, height: 64 }
+      },
+    }],
+  ])
+  const ctx = { tools: registry, get: k => services.get(k) ?? null }
+  const agent = { id: 'P', session: { header: { cwd: '/ws' } }, ctx }
+  const child = { session: { requestHeader: () => ({ config: { provider: 'antigravity-acp', model: 'vision-exec' } }) } }
+  const request = { agent, ctx, provider: 'antigravity-acp', model: 'vision-exec', toolContext: { toolStep: { declares: d => d === def } }, signal: control.signal, access: 'read-only' }
+
+  const imgTool = readToolsFor(request, child).find(t => t.name === 'read_image')
+  const val = await imgTool.execute({ file_path: 'charts/a.png' }, { signal: control.signal })
+  const rendered = imgTool.output.render({ file_path: 'charts/a.png' }, val)
+  assert.equal(rendered.length, 2)
+  assert.equal(rendered[1].type, 'image')
+  assert.equal(rendered[1].attachment.attachmentId, 'att-rescued')
+  assert.equal(savedCalls.length, 1)
+  assert.equal(savedCalls[0].mediaType, 'image/png')
+
+  // Outside workspace must be rejected under non-danger-full-access policy
+  await assert.rejects(
+    imgTool.execute({ file_path: '/etc/secret.png' }, { signal: control.signal }),
+    /outside the session workspace/i,
+  )
+  // Unsupported extension & bad magic bytes must be rejected
+  await assert.rejects(
+    imgTool.execute({ file_path: 'notes.txt' }, { signal: control.signal }),
+    /not declare a supported image format/i,
+  )
+  await assert.rejects(
+    imgTool.execute({ file_path: 'bad.png' }, { signal: control.signal }),
+    /not a supported image format/i,
+  )
+})
+
+test('readToolsFor rejects read_image when vision planner delegates to a text-only executor', async () => {
+  const control = new AbortController()
+  const def = { name: 'read_image', description: 'Read image', parameters: { type: 'object', properties: { file_path: { type: 'string' } }, required: ['file_path'] } }
+  let parentCalls = 0
+  const registry = {
+    get: name => name === 'read_image' ? def : undefined,
+    async execute() { parentCalls++; return { results: [] } },
+  }
+  const services = new Map([
+    ['llm', { async resolveModelInfo() { return { inputModalities: ['text'] } } }],
+  ])
+  const ctx = { tools: registry, get: k => services.get(k) ?? null }
+  const agent = { id: 'P', session: { header: {} }, ctx }
+  const child = { session: { requestHeader: () => ({ config: { provider: 'deepseek', model: 'deepseek-text' } }) } }
+  const request = { agent, ctx, provider: 'deepseek', model: 'deepseek-text', toolContext: { toolStep: { declares: d => d === def } }, signal: control.signal, access: 'read-only' }
+
+  const imgTool = readToolsFor(request, child).find(t => t.name === 'read_image')
+  await assert.rejects(
+    imgTool.execute({ file_path: 'charts/a.png' }, { signal: control.signal }),
+    /model .*deepseek-text.* does not declare image input/i,
+  )
+  assert.equal(parentCalls, 0)
+})
