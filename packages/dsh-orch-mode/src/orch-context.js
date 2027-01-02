@@ -223,7 +223,11 @@ function createScope(key, db, hints = {}) {
     const rows = completed(messages, key, identities)
     const view = messages.slice()
     const window = !remote && positive(contextWindow) ? contextWindow : null
-    const reserve = window ? (positive(maxTokens) ? maxTokens : Math.min(16384, Math.ceil(window / 4))) + Math.min(2048, Math.ceil(window / 32)) : null
+    // A model's output cap may equal (or exceed) its whole context window. Cap
+    // the output reservation at half the window so an impossible maxTokens
+    // value can never consume the input budget or produce a negative window.
+    const output = window ? (positive(maxTokens) ? Math.min(maxTokens, Math.max(1, Math.floor(window / 2))) : Math.min(16384, Math.ceil(window / 4))) : 0
+    const reserve = window ? Math.min(window, output + Math.min(2048, Math.ceil(window / 32))) : null
     const budget = window ? Math.max(0, window - reserve) : Infinity
     if (budget !== clipBudget) {
       clips.clear()

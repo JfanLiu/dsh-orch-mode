@@ -60,6 +60,35 @@ test('short decision and bounded retrieval survive; never send a known impossibl
   assert.equal(chunk.reason.failure.code, CONTEXT_WINDOW_EXCEEDED_CODE)
 })
 
+test('output cap equal to or above contextWindow is capped so the executor keeps a positive input budget', async t => {
+  const context = setup(t)
+  const advertised = { provider: 'mi', model: 'Kimi-K3-1-Pro', contextWindow: 1048576, maxTokens: 1048576 }
+  const messages = [msg('user', 'minimal response test'), ...pair('a', 'read', 'small output')]
+  const mem = context.scope('k3', 'executor')
+  mem.project(messages, advertised)
+  assert.ok(mem.meter.reserve < advertised.contextWindow)
+  assert.ok(mem.meter.available > 0)
+  assert.equal(mem.meter.overBudget, false)
+
+  const host = { context, attached: () => true, executorSessions: new Set(['e']) }
+  const ctx = { sessions: new Map([['e', { requestContext: () => advertised }]]) }
+  const handler = withOrchContext(ctx, host)
+  let dispatches = 0
+  const chunks = await Array.fromAsync(handler({ sessionId: 'e', ...advertised, messages }, () => {
+    dispatches++
+    return [{ type: 'finish', reason: { kind: 'stop' } }]
+  }))
+  assert.equal(dispatches, 1)
+  assert.equal(chunks.at(-1).reason.kind, 'stop')
+  assert.equal(host.context.scope('e', 'executor').meter.overBudget, false)
+
+  // A genuinely oversized prompt still fails closed, reporting the real non-negative input budget.
+  const huge = [msg('user', 'X'.repeat(3_000_000))]
+  const [failure] = await Array.fromAsync(handler({ sessionId: 'e', ...advertised, messages: huge }, () => assert.fail('sent oversized prompt')))
+  assert.equal(failure.reason.failure.code, CONTEXT_WINDOW_EXCEEDED_CODE)
+  assert.match(failure.reason.failure.message, /cannot fit required context in \d+ input tokens/)
+})
+
 test('stateful context belongs to the current route, not the parent, child or session history',async t=>{
   const context=setup(t), host={context,attached:()=>true,executorSessions:new Set(['child'])}
   const sessions=new Map([['parent',{}],['child',{header:{parentSession:'parent'}}]])
