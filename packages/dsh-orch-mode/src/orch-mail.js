@@ -9,8 +9,8 @@ export function mailbox(team, pending) {
     const finish=async()=>{
       let result
       try {
-        const {status,text,evidence,brief,toolCalls,model,checkpoint,changedFiles,changedFilesTotal,answerRef,budget}=await work()
-        result={...base,status,text:String(text??'').slice(0,24000),evidence,brief,toolCalls,model,checkpoint,changedFiles,changedFilesTotal,answerRef,budget}
+        const {status,text,evidence,brief,iterations,toolCalls,model,checkpoint,changedFiles,changedFilesTotal,answerRef,budget}=await work()
+        result={...base,status,text:String(text??'').slice(0,24000),evidence,brief,iterations,toolCalls,model,checkpoint,changedFiles,changedFilesTotal,answerRef,budget}
       } catch (err) {
         result={...base,status:err?.name==='AbortError'?'aborted':'error',text:String(err?.message??err).slice(0,800)}
       }

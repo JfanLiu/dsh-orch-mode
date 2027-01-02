@@ -210,3 +210,29 @@ test('background requires an explicit current human instruction, not quoted cont
   assert.ok(!check(event('后台执行'),{type:'turn/start'}))
   assert.ok(!check(event('后台执行'),event('不用了')))
 })
+
+test('join handoffs include budget reason, iterations, toolCalls and resolved caps', async () => {
+  for (const sample of [
+    { status: 'limited', iterations: 100, toolCalls: 121,
+      budget: { maxIterations: 100, maxToolCalls: 120, hit: true, reason: 'max_tool_calls' }, reason: 'max_tool_calls' },
+    { status: 'completed', iterations: 7, toolCalls: 9,
+      budget: { maxIterations: 100, maxToolCalls: 120, hit: false }, reason: null },
+  ]) {
+    const f = fixture(), job = f.start(0)
+    f.agent.status = 'idle'
+    job.resolve({ status: sample.status, text: 'handoff', iterations: sample.iterations,
+      toolCalls: sample.toolCalls, budget: sample.budget })
+    await f.pending.get('A'); await tick()
+    assert.equal(f.dbs[0].receipt().iterations, sample.iterations)
+    assert.equal(f.messages.length, 1)
+    const text = f.messages[0].content[0].text
+    const payload = JSON.parse(text.slice(text.indexOf('{')))
+    assert.deepEqual(payload.results[0].budget, {
+      reason: sample.reason,
+      iterations: sample.iterations,
+      toolCalls: sample.toolCalls,
+      maxIterations: sample.budget.maxIterations,
+      maxToolCalls: sample.budget.maxToolCalls,
+    })
+  }
+})

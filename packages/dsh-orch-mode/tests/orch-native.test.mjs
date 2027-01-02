@@ -46,7 +46,7 @@ test('direct chat crosses both delegation limits; planner tasks still stop at ea
     const emit = (type,data)=>onEvent(session,{type,data,seq:++seq})
     const scope = {tools:{register(){},restrict(){},guard(fn){guard=fn}},systemPrompt:{section(){}},on(_,fn){onEvent=fn}}
     const child = {session,model:{select(){}},followup(){},cancel(){cancelled++},async whenIdle(){
-      for (let i=1;i<=81;i++) {
+      for (let i=1;i<=130;i++) {
         emit('assistant/message',{message:{content:[]}})
         emit('tool/call',{name:'mem',callId:String(i)})
         if (guard({agent:child,name:'mem'})) break
@@ -62,7 +62,42 @@ test('direct chat crosses both delegation limits; planner tasks still stop at ea
     assert.equal(result.status,expected?'limited':'completed')
     assert.equal(result.limitReason,expected??undefined)
     assert.equal(cancelled,expected?1:0)
-    assert.equal(result.toolCalls,direct?81:limits.maxToolCalls?3:60)
+    assert.equal(result.toolCalls,direct?130:limits.maxToolCalls?3:100)
+  }
+})
+
+test('default planner delegation budget is 100 iterations and 120 tool calls', async () => {
+  for (const [callsPerTurn, reason, iterations, toolCalls] of [
+    [1, 'max_iterations', 100, 100],
+    [2, 'max_tool_calls', 61, 121],
+  ]) {
+    const {request} = fixture()
+    const host = {executorSessions:new Set(), context:{scope:()=>({})}}
+    const session = {id:'C',header:{parentSession:'P'}}
+    let onEvent, guard, cancelled = 0, seq = 0, call = 0
+    const emit = (type,data)=>onEvent(session,{type,data,seq:++seq})
+    const scope = {tools:{register(){},restrict(){},guard(fn){guard=fn}},systemPrompt:{section(){}},on(_,fn){onEvent=fn}}
+    const child = {session,model:{select(){}},followup(){},cancel(){cancelled++},async whenIdle(){
+      outer: for (let i=1;i<=130;i++) {
+        emit('assistant/message',{message:{content:[]}})
+        for (let j=0;j<callsPerTurn;j++) {
+          emit('tool/call',{name:'mem',callId:String(++call)})
+          if (guard({agent:child,name:'mem'})) break outer
+          emit('tool/result',{message:{toolCallId:String(call)}})
+        }
+      }
+      await Promise.resolve()
+      if (!cancelled) emit('assistant/message',{message:{content:[{type:'text',text:'done'}]}})
+      emit('turn/end',{reason:{kind:cancelled?'aborted':'completed'}})
+    }}
+    const agents = {async resume(opts){await opts.setup(scope,child);return {agent:child,dispose(){}}}}
+    const result = await runNativeExecutor({...request,ctx:{agents,dshOrchMode:host},limits:{},
+      context:()=>({}),instruction:'test',store:{getChild:()=>session.id,record(){}}})
+    assert.equal(result.status,'limited')
+    assert.equal(result.limitReason,reason)
+    assert.equal(result.iterations,iterations)
+    assert.equal(result.toolCalls,toolCalls)
+    assert.equal(cancelled,1)
   }
 })
 

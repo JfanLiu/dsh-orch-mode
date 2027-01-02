@@ -295,3 +295,24 @@ test('v018 planner candidates without an explicit reasoningEffort do not inherit
     assert.equal(seen[2].reasoningEffort, 'low')
   } finally { f.close() }
 })
+
+test('v018 host.run reports raised default budgets and forwards explicit delegation caps', async () => {
+  const f = fixture()
+  try {
+    const result = await f.run(async () => ({ status: 'completed', text: 'ok', iterations: 1, toolCalls: 0 }))
+    assert.deepEqual(result.budget, { maxIterations: 100, maxToolCalls: 120, hit: false })
+
+    const requested = []
+    const limited = await f.host.run({
+      args: { mode: 'autonomous', instruction: 'Do the work', max_iterations: 110, max_tool_calls: 150 },
+      toolContext: { agent: f.agent, signal: new AbortController().signal, callId: 'call-budget' },
+      context: f.agent.ctx,
+      runExecutor: async request => {
+        requested.push(request.limits)
+        return { status: 'limited', text: 'Executor budget reached.', iterations: 110, toolCalls: 150, limitReason: 'max_iterations' }
+      },
+    })
+    assert.deepEqual(requested, [{ maxIterations: 110, maxToolCalls: 150 }])
+    assert.deepEqual(limited.budget, { maxIterations: 110, maxToolCalls: 150, hit: true, reason: 'max_iterations' })
+  } finally { f.close() }
+})
